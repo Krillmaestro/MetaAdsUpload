@@ -156,7 +156,7 @@ const numStr = (n: number | null, d = 2) => (n === null || !Number.isFinite(n) ?
 
 // ─── Forecast ────────────────────────────────────────────────────────────────
 
-function ForecastTile({ title, hint, value, sum, perDay }: { title: string; hint: string; value: number; sum?: ForecastSum; perDay?: boolean }) {
+function ForecastTile({ title, hint, value, sum, perDay, rows }: { title: string; hint: string; value: number; sum?: Pick<ForecastSum, "days" | "renewalRevenue" | "newRevenue" | "adSpend">; perDay?: boolean; rows?: { label: string; value: number }[] }) {
   return (
     <div className="rounded-xl border border-white/5 bg-[#0a0e1a] p-4">
       <div className="flex items-baseline justify-between gap-2">
@@ -169,6 +169,13 @@ function ForecastTile({ title, hint, value, sum, perDay }: { title: string; hint
           <div><div className="text-slate-600">Förnyelser</div><div className="text-slate-300 tabular-nums">{usd(sum.renewalRevenue)}</div></div>
           <div><div className="text-slate-600">Nya ordrar</div><div className="text-slate-300 tabular-nums">{usd(sum.newRevenue)}</div></div>
           <div><div className="text-slate-600">Annonser</div><div className="text-slate-300 tabular-nums">{usd(sum.adSpend)}</div></div>
+        </div>
+      )}
+      {rows && (
+        <div className="mt-2 grid grid-cols-2 gap-2 text-[11px]">
+          {rows.map((r) => (
+            <div key={r.label}><div className="text-slate-600">{r.label}</div><div className={`tabular-nums ${profitColor(r.value)}`}>{usd(r.value)}</div></div>
+          ))}
         </div>
       )}
       {sum && perDay && sum.days > 0 && <div className="mt-1.5 text-[11px] text-slate-600">{usd(value / sum.days)} per dag</div>}
@@ -222,13 +229,12 @@ function ForecastSection({ forecast: f, basis, onBasis, dimmed }: { forecast: Fo
       )}
 
       <div className="p-4 grid gap-3 grid-cols-1 sm:grid-cols-2 xl:grid-cols-4">
-        <ForecastTile title="Idag väntas sluta på" hint={todayRow?.actualProfit !== null && todayRow ? `hittills ${usd(todayRow.actualProfit)}` : "pågår"} value={todayRow?.profit ?? 0} />
+        <ForecastTile title="Idag väntas sluta på" hint={todayRow?.actualProfit !== null && todayRow ? `hittills ${usd(todayRow.actualProfit)}` : "pågår"} value={todayRow?.profit ?? 0}
+          sum={todayRow ? { days: 1, renewalRevenue: todayRow.renewalRevenue, newRevenue: todayRow.newRevenue, adSpend: todayRow.adSpend } : undefined} />
         <ForecastTile title="Kommande 7 dagar" hint="från imorgon" value={f.next7.profit} sum={f.next7} perDay />
         <ForecastTile title="Kommande 28 dagar" hint="en hel dragningscykel" value={f.next28.profit} sum={f.next28} perDay />
-        <ForecastTile title={`${monthName} väntas sluta på`} hint={`${nf(f.month.daysLeft)} dagar kvar`} value={f.month.expected} />
-      </div>
-      <div className="px-4 pb-1 text-[11px] text-slate-500">
-        {monthName.charAt(0).toUpperCase() + monthName.slice(1)}: {usd(f.month.actual)} hittills och {usd(f.month.ahead)} väntas för resten av månaden.
+        <ForecastTile title={`${monthName} väntas sluta på`} hint={`${nf(f.month.daysLeft)} dagar kvar`} value={f.month.expected}
+          rows={[{ label: "Hittills, till och med igår", value: f.month.actual }, { label: "Idag och resten", value: f.month.ahead }]} />
       </div>
 
       {f.hasSubscriptions && (
@@ -320,7 +326,7 @@ function ForecastSection({ forecast: f, basis, onBasis, dimmed }: { forecast: Fo
           <span className="text-slate-400">Förnyelser:</span> varje inplanerad dragning räknas med chansen att den blir betald, mätt på butikens egna prenumerationer.
           Av nya prenumeranter står {pct(first.stay)} kvar på dragningsdagen, och {pct(first.pay)} av dem betalar ({nf(first.payObserved)} avslutade cykler).{" "}
           {later.borrowed
-            ? `För förnyelse nummer två och framåt finns bara ${nf(later.payObserved)} avslutade cykler, så samma betalandel används tills det finns 30.`
+            ? `För förnyelse nummer två och framåt finns ${later.payObserved > 0 ? `bara ${nf(later.payObserved)}` : "ännu inga"} avslutade cykler, så samma betalandel används tills det finns 30.`
             : `Vid senare förnyelser står ${pct(later.stay)} kvar och ${pct(later.pay)} betalar (${nf(later.payObserved)} avslutade cykler).`}
         </div>
         <div>
