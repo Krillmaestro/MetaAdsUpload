@@ -11,7 +11,7 @@ export const maxDuration = 60;
 const STALE_AFTER_MS = 10 * 60 * 1000;
 
 /**
- * The P&L for ?from=YYYY-MM-DD&to=YYYY-MM-DD (default: the last 30 days), plus the forecast,
+ * The P&L for ?from=YYYY-MM-DD&to=YYYY-MM-DD (default: this month so far), plus the forecast,
  * whose daily averages come from the last ?basis=7|14|30 days. Reads only what is stored.
  */
 export async function GET(request: NextRequest) {
@@ -25,7 +25,7 @@ export async function GET(request: NextRequest) {
     const qFrom = request.nextUrl.searchParams.get("from");
     const qTo = request.nextUrl.searchParams.get("to");
     let to = isDay(qTo) ? qTo : today;
-    let from = isDay(qFrom) ? qFrom : addDays(to, -29);
+    let from = isDay(qFrom) ? qFrom : `${to.slice(0, 8)}01`;
     if (from > to) [from, to] = [to, from];
     // Keep one request bounded: at most two years of days.
     if (from < addDays(to, -730)) from = addDays(to, -730);

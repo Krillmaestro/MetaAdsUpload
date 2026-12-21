@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, Calculator, CircleDollarSign, Plus, RefreshCw, Settings2, Trash2, TrendingUp } from "lucide-react";
+import { AlertTriangle, ArrowDown, ArrowUp, Calculator, CircleDollarSign, Plus, RefreshCw, Settings2, Trash2, TrendingUp } from "lucide-react";
 import { toast } from "sonner";
 import { Bar, CartesianGrid, Cell, ComposedChart, Line, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -625,11 +625,12 @@ export default function ProfitPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
-  const [preset, setPreset] = useState<PresetKey>("30");
+  const [preset, setPreset] = useState<PresetKey>("month");
   const [custom, setCustom] = useState<{ from: string; to: string } | null>(null);
   const [basis, setBasis] = useState<Basis>(30);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [showCampaigns, setShowCampaigns] = useState(false);
+  const [oldestFirst, setOldestFirst] = useState(false);
   const autoSynced = useRef(false);
   // The latest request wins: a slow answer for an earlier period must not overwrite a newer one.
   const requestId = useRef(0);
@@ -638,7 +639,7 @@ export default function ProfitPage() {
   const first = data?.report.quality.firstOrderDay ?? null;
   const range = useMemo(() => {
     if (preset === "custom" && custom) return custom;
-    if (!today) return null; // first load: the server picks the default (30 full days)
+    if (!today) return null; // first load: the server picks the default (this month so far)
     return rangeFor(preset, today, first);
   }, [preset, custom, today, first]);
   const rangeKey = range ? `${range.from}_${range.to}` : "default";
@@ -778,8 +779,6 @@ export default function ProfitPage() {
             <WindowTile title="Denna månad" hint={`${nf(data.overview.monthDays)} dagar hittills`} row={data.overview.month} />
           </div>
 
-          {data.forecast && <ForecastSection forecast={data.forecast} basis={basis} onBasis={setBasis} dimmed={loading} />}
-
           <div className="rounded-xl border border-white/5 bg-[#111827] p-3 flex items-center gap-2 flex-wrap">
             <span className="text-[11px] uppercase tracking-wider text-slate-500 mr-1">Period</span>
             {PRESETS.map((p) => (
@@ -822,6 +821,81 @@ export default function ProfitPage() {
             </div>
           )}
 
+          {report && totals && d && (
+            <div className={`rounded-xl border border-white/5 bg-[#111827] overflow-hidden ${loading ? "opacity-60" : ""}`}>
+              <div className="p-4 border-b border-white/5 flex items-center justify-between">
+                <h3 className="text-sm font-semibold text-white">Dag för dag</h3>
+                <span className="text-[11px] text-slate-500">{dayLabel(report.from)} – {dayLabel(report.to)}</span>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full">
+                  <thead>
+                    <tr className="border-b border-white/5">
+                      <th className={`${th} text-left`}>
+                        <button onClick={() => setOldestFirst((v) => !v)} title={oldestFirst ? "Äldst först – klicka för nyast först" : "Nyast först – klicka för äldst först"}
+                          className="inline-flex items-center gap-1 uppercase tracking-wider hover:text-slate-300">
+                          Dag {oldestFirst ? <ArrowUp className="h-3 w-3" /> : <ArrowDown className="h-3 w-3" />}
+                        </button>
+                      </th>
+                      <th className={th}>Nya</th>
+                      <th className={th}>Förnyelser</th>
+                      <th className={th}>Intäkt</th>
+                      <th className={th}>Återbetalt</th>
+                      <th className={th}>Vara + frakt</th>
+                      <th className={th}>Avgifter</th>
+                      <th className={th}>Annonser</th>
+                      <th className={th}>Fasta</th>
+                      <th className={th}>Vinst</th>
+                      <th className={th}>Marginal</th>
+                      <th className={th}>ROAS</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr className="border-b border-white/10 bg-white/[0.02] font-semibold">
+                      <td className={`${td} text-left text-white`}>Summa</td>
+                      <td className={`${td} text-slate-200`}>{nf(totals.newOrders)}</td>
+                      <td className={`${td} text-slate-200`}>{nf(totals.renewals)}</td>
+                      <td className={`${td} text-white`}>{usd(totals.revenue)}</td>
+                      <td className={`${td} text-slate-300`}>{totals.refunds + totals.chargebacks > 0 ? usd(-(totals.refunds + totals.chargebacks)) : "–"}</td>
+                      <td className={`${td} text-slate-300`}>{usd(-totals.cogs)}</td>
+                      <td className={`${td} text-slate-300`}>{usd(-(totals.fees + totals.subscriptionFee))}</td>
+                      <td className={`${td} text-slate-300`}>{usd(-totals.adSpend)}</td>
+                      <td className={`${td} text-slate-300`}>{totals.fixed > 0 ? usd(-totals.fixed) : "–"}</td>
+                      <td className={`${td} ${profitColor(totals.profit)}`}>{usd(totals.profit)}</td>
+                      <td className={`${td} ${profitColor(totals.profit)}`}>{pct(d.margin)}</td>
+                      <td className={`${td} ${roasColor(d.roasNew, d.beRoas)}`}>{ratio(d.roasNew)}</td>
+                    </tr>
+                    {(oldestFirst ? [...report.days].reverse() : report.days).filter((x) => x.day <= report.today).map((x) => {
+                      const dx = derive(x);
+                      return (
+                        <tr key={x.day} className="border-b border-white/5 hover:bg-white/[0.02]">
+                          <td className={`${td} text-left text-slate-200`}>
+                            {dayLabel(x.day)}
+                            {x.partial && <span className="ml-2 px-1.5 py-0.5 rounded border border-cyan-500/20 bg-cyan-500/10 text-[10px] text-cyan-400">pågår</span>}
+                          </td>
+                          <td className={`${td} text-slate-300`}>{nf(x.newOrders)}</td>
+                          <td className={`${td} text-slate-400`}>{nf(x.renewals)}</td>
+                          <td className={`${td} text-slate-200`}>{usd(x.revenue)}</td>
+                          <td className={`${td} text-slate-400`}>{x.refunds + x.chargebacks > 0 ? usd(-(x.refunds + x.chargebacks)) : "–"}</td>
+                          <td className={`${td} text-slate-400`}>{usd(-x.cogs)}</td>
+                          <td className={`${td} text-slate-400`}>{usd(-(x.fees + x.subscriptionFee))}</td>
+                          <td className={`${td} text-slate-400`}>{usd(-x.adSpend)}</td>
+                          <td className={`${td} text-slate-500`}>{x.fixed > 0 ? usd(-x.fixed, 2) : "–"}</td>
+                          <td className={`${td} font-semibold ${profitColor(x.profit)}`}>{usd(x.profit)}</td>
+                          <td className={`${td} ${profitColor(x.profit)}`}>{pct(dx.margin)}</td>
+                          <td className={`${td} ${roasColor(dx.roasNew, d.beRoas)}`}>{ratio(dx.roasNew)}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+              <div className="p-3 border-t border-white/5 text-[11px] text-slate-600">
+                Intäkt är exklusive moms. Avgifter är Shopifys faktiska betalavgift per order plus prenumerationsappens andel. ROAS är nya ordrars intäkt delat med annonskostnaden; färgen jämför mot periodens break-even ({ratio(d.beRoas)}).
+              </div>
+            </div>
+          )}
+
           {chartData.length > 1 && (
             <div className="rounded-xl border border-white/5 bg-[#111827] p-4">
               <div className="flex items-center justify-between mb-2">
@@ -855,75 +929,7 @@ export default function ProfitPage() {
             </div>
           )}
 
-          {report && totals && d && (
-            <div className={`rounded-xl border border-white/5 bg-[#111827] overflow-hidden ${loading ? "opacity-60" : ""}`}>
-              <div className="p-4 border-b border-white/5 flex items-center justify-between">
-                <h3 className="text-sm font-semibold text-white">Dag för dag</h3>
-                <span className="text-[11px] text-slate-500">{dayLabel(report.from)} – {dayLabel(report.to)}</span>
-              </div>
-              <div className="overflow-x-auto">
-                <table className="w-full">
-                  <thead>
-                    <tr className="border-b border-white/5">
-                      <th className={`${th} text-left`}>Dag</th>
-                      <th className={th}>Nya</th>
-                      <th className={th}>Förnyelser</th>
-                      <th className={th}>Intäkt</th>
-                      <th className={th}>Återbetalt</th>
-                      <th className={th}>Vara + frakt</th>
-                      <th className={th}>Avgifter</th>
-                      <th className={th}>Annonser</th>
-                      <th className={th}>Fasta</th>
-                      <th className={th}>Vinst</th>
-                      <th className={th}>Marginal</th>
-                      <th className={th}>ROAS</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr className="border-b border-white/10 bg-white/[0.02] font-semibold">
-                      <td className={`${td} text-left text-white`}>Summa</td>
-                      <td className={`${td} text-slate-200`}>{nf(totals.newOrders)}</td>
-                      <td className={`${td} text-slate-200`}>{nf(totals.renewals)}</td>
-                      <td className={`${td} text-white`}>{usd(totals.revenue)}</td>
-                      <td className={`${td} text-slate-300`}>{totals.refunds + totals.chargebacks > 0 ? usd(-(totals.refunds + totals.chargebacks)) : "–"}</td>
-                      <td className={`${td} text-slate-300`}>{usd(-totals.cogs)}</td>
-                      <td className={`${td} text-slate-300`}>{usd(-(totals.fees + totals.subscriptionFee))}</td>
-                      <td className={`${td} text-slate-300`}>{usd(-totals.adSpend)}</td>
-                      <td className={`${td} text-slate-300`}>{totals.fixed > 0 ? usd(-totals.fixed) : "–"}</td>
-                      <td className={`${td} ${profitColor(totals.profit)}`}>{usd(totals.profit)}</td>
-                      <td className={`${td} ${profitColor(totals.profit)}`}>{pct(d.margin)}</td>
-                      <td className={`${td} ${roasColor(d.roasNew, d.beRoas)}`}>{ratio(d.roasNew)}</td>
-                    </tr>
-                    {report.days.filter((x) => x.day <= report.today).map((x) => {
-                      const dx = derive(x);
-                      return (
-                        <tr key={x.day} className="border-b border-white/5 hover:bg-white/[0.02]">
-                          <td className={`${td} text-left text-slate-200`}>
-                            {dayLabel(x.day)}
-                            {x.partial && <span className="ml-2 px-1.5 py-0.5 rounded border border-cyan-500/20 bg-cyan-500/10 text-[10px] text-cyan-400">pågår</span>}
-                          </td>
-                          <td className={`${td} text-slate-300`}>{nf(x.newOrders)}</td>
-                          <td className={`${td} text-slate-400`}>{nf(x.renewals)}</td>
-                          <td className={`${td} text-slate-200`}>{usd(x.revenue)}</td>
-                          <td className={`${td} text-slate-400`}>{x.refunds + x.chargebacks > 0 ? usd(-(x.refunds + x.chargebacks)) : "–"}</td>
-                          <td className={`${td} text-slate-400`}>{usd(-x.cogs)}</td>
-                          <td className={`${td} text-slate-400`}>{usd(-(x.fees + x.subscriptionFee))}</td>
-                          <td className={`${td} text-slate-400`}>{usd(-x.adSpend)}</td>
-                          <td className={`${td} text-slate-500`}>{x.fixed > 0 ? usd(-x.fixed, 2) : "–"}</td>
-                          <td className={`${td} font-semibold ${profitColor(x.profit)}`}>{usd(x.profit)}</td>
-                          <td className={`${td} ${profitColor(x.profit)}`}>{pct(dx.margin)}</td>
-                          <td className={`${td} ${roasColor(dx.roasNew, d.beRoas)}`}>{ratio(dx.roasNew)}</td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-              <div className="p-3 border-t border-white/5 text-[11px] text-slate-600">
-                Intäkt är exklusive moms. Avgifter är Shopifys faktiska betalavgift per order plus prenumerationsappens andel. ROAS är nya ordrars intäkt delat med annonskostnaden; färgen jämför mot periodens break-even ({ratio(d.beRoas)}).
-              </div>
-            </div>
-          )}
+          {data.forecast && <ForecastSection forecast={data.forecast} basis={basis} onBasis={setBasis} dimmed={loading} />}
 
           {/* key: a new period refills the calculator unless the fields were edited — remount resets nothing the user typed within a period */}
           {totals && <ProfitCalculator key={rangeKey} totals={totals} days={elapsedDays} periodLabel={periodLabel} />}
