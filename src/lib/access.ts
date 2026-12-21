@@ -6,7 +6,7 @@
 //   superadmin            → everything, including /access
 //   role admin            → every area except access (permissions can narrow it)
 //   role editor           → my-work, timer, review (permissions can widen it)
-//   isFounder             → additionally /time
+//   isFounder             → additionally the founder areas (/time, /profit)
 //   permissions (a list)  → exactly those areas, replacing the role default
 
 export interface AreaDef {
@@ -29,6 +29,7 @@ export const AREAS: AreaDef[] = [
   { key: "dashboard", label: "Dashboard", href: "/dashboard", group: "Overview", apis: ["/api/meta", "/api/evolve", "/api/shopify"] },
   { key: "learning-loop", label: "Learning Loop", href: "/learning-loop", group: "Overview", apis: ["/api/learning-loop", "/api/assignments", "/api/meta", "/api/brief-templates"] },
   { key: "daily-summary", label: "Daily Summary", href: "/daily-summary", group: "Overview", apis: ["/api/meta", "/api/evolve", "/api/shopify"] },
+  { key: "profit", label: "Profit (Groundwork)", href: "/profit", group: "Overview", apis: ["/api/profit"], founderOnly: true },
   { key: "adset-analyzer", label: "Ad Set Analyzer", href: "/adset-analyzer", group: "Analyze", apis: ["/api/meta", "/api/adsets", "/api/adset-owner", "/api/ad-owner", "/api/evolve", "/api/users", "/api/editors"] },
   { key: "campaigns", label: "Campaigns", href: "/campaigns", group: "Analyze", apis: ["/api/meta"] },
   { key: "kpi-settings", label: "KPI Settings", href: "/evolve-settings", group: "Analyze", apis: ["/api/evolve"] },
@@ -72,7 +73,7 @@ export function allowedAreas(user: AccessUser | null | undefined): Set<string> {
   } else {
     for (const a of AREAS) if (a.editorDefault) set.add(a.key);
   }
-  if (user.isFounder) set.add("time");
+  if (user.isFounder) for (const a of AREAS) if (a.founderOnly) set.add(a.key);
   return set;
 }
 
@@ -90,6 +91,11 @@ export function isElevated(user: AccessUser | null | undefined): boolean {
   if (!user) return false;
   if (user.role === "admin" || user.isSuperadmin) return true;
   return Array.isArray(user.permissions) && user.permissions.some((k) => AREA_BY_KEY.has(k) && !AREA_BY_KEY.get(k)!.editorDefault);
+}
+
+/** Founder areas (time, profit): the founder flag or superadmin, nothing else. */
+export function isFounderLevel(user: AccessUser | null | undefined): boolean {
+  return !!user && (!!user.isFounder || !!user.isSuperadmin);
 }
 
 const norm = (p: string) => (p.length > 1 ? p.replace(/\/$/, "") : p);

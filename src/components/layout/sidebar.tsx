@@ -33,6 +33,7 @@ import {
   ShieldCheck,
   PackageSearch,
   Store,
+  CircleDollarSign,
 } from "lucide-react";
 import { AREAS, type AreaDef } from "@/lib/access";
 import { signOut } from "next-auth/react";
@@ -42,7 +43,7 @@ type NavSection = { label: string; items: NavItem[] };
 
 // One icon per area (src/lib/access.ts decides who sees which area).
 const AREA_ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
-  dashboard: LayoutDashboard, "learning-loop": Repeat, "daily-summary": Sun,
+  dashboard: LayoutDashboard, "learning-loop": Repeat, "daily-summary": Sun, profit: CircleDollarSign,
   "adset-analyzer": BarChart3, campaigns: Megaphone, "kpi-settings": SlidersHorizontal,
   upload: Upload, templates: FileText, creatives: Image,
   assignments: LayoutGrid, "my-work": ClipboardList, review: Eye, timer: Timer,

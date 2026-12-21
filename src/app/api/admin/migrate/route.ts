@@ -5,11 +5,13 @@ import { MIGRATION_0036 } from "@/db/migrations/0036";
 import { MIGRATION_0037 } from "@/db/migrations/0037";
 import { MIGRATION_0038 } from "@/db/migrations/0038";
 import { MIGRATION_0039 } from "@/db/migrations/0039";
+import { MIGRATION_0040 } from "@/db/migrations/0040";
+import { MIGRATION_0041 } from "@/db/migrations/0041";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
 
-const MIGRATIONS = { [MIGRATION_0036.name]: MIGRATION_0036, [MIGRATION_0037.name]: MIGRATION_0037, [MIGRATION_0038.name]: MIGRATION_0038, [MIGRATION_0039.name]: MIGRATION_0039 } as const;
+const MIGRATIONS = { [MIGRATION_0036.name]: MIGRATION_0036, [MIGRATION_0037.name]: MIGRATION_0037, [MIGRATION_0038.name]: MIGRATION_0038, [MIGRATION_0039.name]: MIGRATION_0039, [MIGRATION_0040.name]: MIGRATION_0040, [MIGRATION_0041.name]: MIGRATION_0041 } as const;
 
 /**
  * Superadmin-only: apply a bundled, idempotent migration in production.

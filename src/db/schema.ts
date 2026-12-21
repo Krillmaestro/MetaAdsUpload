@@ -1,4 +1,4 @@
-import { pgTable, text, integer, real, boolean, timestamp, jsonb, serial, varchar, date, index, uniqueIndex, unique } from "drizzle-orm/pg-core";
+import { pgTable, text, integer, real, doublePrecision, boolean, timestamp, jsonb, serial, varchar, date, index, uniqueIndex, unique } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 
 // ─── Users & Auth ────────────────────────────────────────────────────────────
@@ -1292,4 +1292,126 @@ export const b2bOrders = pgTable("b2b_orders", {
 }, (table) => [
   index("b2b_orders_date_idx").on(table.orderDate),
   index("b2b_orders_lead_idx").on(table.leadId),
+]);
+
+// ─── Profit (daily P&L per brand) ────────────────────────────────────────────
+// One row per Shopify order with only what the P&L needs — no customer data.
+// Costs are NOT stored: they are computed from profit_settings at read time, so
+// changing a cost assumption recalculates every day.
+
+export type ProfitOrderLine = {
+  sku: string | null;
+  title: string;
+  variant: string | null;
+  handle: string | null;
+  quantity: number;
+  /** true when the line was bought on a subscription plan */
+  plan: boolean;
+};
+export type ProfitOrderRefund = { at: string; amount: number };
+export type ProfitOrderDispute = { status: string; type: string };
+
+export const profitOrders = pgTable("profit_orders", {
+  id: text("id").primaryKey(), // Shopify order id (numeric part of the gid)
+  brand: text("brand").notNull(),
+  name: text("name").notNull(), // "#1957"
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
+  cancelledAt: timestamp("cancelled_at", { withTimezone: true }),
+  fulfilled: boolean("fulfilled").default(false).notNull(),
+  isTest: boolean("is_test").default(false).notNull(),
+  isRenewal: boolean("is_renewal").default(false).notNull(), // created by the subscription app
+  countryCode: text("country_code"),
+  presentmentCurrency: text("presentment_currency"),
+  // Money in the shop's currency (USD for Groundwork).
+  total: doublePrecision("total").notNull(), // what the customer paid, tax included
+  tax: doublePrecision("tax").default(0).notNull(),
+  shipping: doublePrecision("shipping").default(0).notNull(),
+  discounts: doublePrecision("discounts").default(0).notNull(),
+  fees: doublePrecision("fees"), // actual payment fees; null = not reported → estimated
+  lines: jsonb("lines").$type<ProfitOrderLine[]>().default([]).notNull(),
+  refunds: jsonb("refunds").$type<ProfitOrderRefund[]>().default([]).notNull(),
+  disputes: jsonb("disputes").$type<ProfitOrderDispute[]>().default([]).notNull(),
+  shopUpdatedAt: timestamp("shop_updated_at", { withTimezone: true }),
+  syncedAt: timestamp("synced_at", { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [
+  index("profit_orders_brand_created_idx").on(table.brand, table.createdAt),
+]);
+
+// Ad spend per campaign and day, in the ad account's own timezone and currency.
+// Every campaign of the account is stored; which ones count for a brand is a setting.
+export const profitAdSpend = pgTable("profit_ad_spend", {
+  id: serial("id").primaryKey(),
+  adAccountId: text("ad_account_id").notNull(),
+  campaignId: text("campaign_id").notNull(),
+  campaignName: text("campaign_name").notNull(),
+  day: date("day").notNull(),
+  spend: doublePrecision("spend").default(0).notNull(),
+  impressions: integer("impressions").default(0).notNull(),
+  linkClicks: integer("link_clicks").default(0).notNull(),
+  purchases: integer("purchases").default(0).notNull(),
+  purchaseValue: doublePrecision("purchase_value").default(0).notNull(),
+  syncedAt: timestamp("synced_at", { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [
+  uniqueIndex("profit_ad_spend_key_idx").on(table.adAccountId, table.campaignId, table.day),
+  index("profit_ad_spend_day_idx").on(table.adAccountId, table.day),
+]);
+
+export const profitSettings = pgTable("profit_settings", {
+  brand: text("brand").primaryKey(),
+  settings: jsonb("settings").$type<Record<string, unknown>>().default({}).notNull(),
+  ordersSyncedAt: timestamp("orders_synced_at", { withTimezone: true }),
+  // Newest Shopify updated_at seen — the next sync asks for everything changed since.
+  ordersWatermark: timestamp("orders_watermark", { withTimezone: true }),
+  adsSyncedAt: timestamp("ads_synced_at", { withTimezone: true }),
+  lastError: text("last_error"),
+  // When the subscription snapshot below was last replaced, and what Loop itself reported then.
+  // The store's app connection when it is not given as env vars. Server-side only, never sent to a client.
+  shopCredentials: jsonb("shop_credentials").$type<{ store?: string; clientId?: string; clientSecret?: string }>(),
+  subsSyncedAt: timestamp("subs_synced_at", { withTimezone: true }),
+  subsMeta: jsonb("subs_meta").$type<ProfitSubsMeta>(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+});
+
+/** What Loop's own dashboard said at the moment of the snapshot. */
+export type ProfitSubsMeta = {
+  loopMrr?: number | null;
+  activeSubscriptions?: number | null;
+  activeSubscribers?: number | null;
+  /** share of billed value Loop collected, last 30 days (percent) */
+  realizationPct?: number | null;
+  firstAttemptPct?: number | null;
+  recoveryPct?: number | null;
+  contracts?: number;
+  /** renewals before this instant could not be counted from Shopify orders */
+  ordersLinkedFrom?: string | null;
+  renewalOrders?: number;
+  unlinkedRenewals?: number;
+};
+
+// One row per Loop subscription: a snapshot replaced by the local Loop reader
+// (scripts/gw_profit_loop_push.mjs in the strategist repo). Feeds the forecast on /profit.
+// Holds no customer names, e-mails or addresses.
+export const profitSubscriptions = pgTable("profit_subscriptions", {
+  id: text("id").primaryKey(),
+  brand: text("brand").notNull(),
+  // active | paused | cancelled
+  status: text("status").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
+  nextBillingAt: timestamp("next_billing_at", { withTimezone: true }),
+  cancelledAt: timestamp("cancelled_at", { withTimezone: true }),
+  pausedAt: timestamp("paused_at", { withTimezone: true }),
+  // what one renewal charges, in the shop currency
+  price: doublePrecision("price").default(0).notNull(),
+  currency: text("currency"),
+  lines: jsonb("lines").$type<ProfitOrderLine[]>().default([]).notNull(),
+  intervalDays: integer("interval_days").default(28).notNull(),
+  // Loop's last billing error; set while the subscription sits in payment recovery
+  billingError: text("billing_error"),
+  // renewals actually paid (counted from the shop's orders), and when the last payment was
+  paidRenewals: integer("paid_renewals").default(0).notNull(),
+  lastPaidAt: timestamp("last_paid_at", { withTimezone: true }),
+  countryCode: text("country_code"),
+  syncedAt: timestamp("synced_at", { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [
+  index("profit_subscriptions_brand_status_idx").on(table.brand, table.status),
 ]);
