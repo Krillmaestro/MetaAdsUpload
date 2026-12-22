@@ -107,6 +107,8 @@ function Tile({ label, hint, value, sub }: { label: string; hint?: string; value
 const inputCls = "w-full px-2 py-1.5 rounded bg-[#0a0e1a] border border-white/10 text-sm text-white tabular-nums focus:border-cyan-500/40 focus:outline-none";
 const th = "text-right text-[10px] text-slate-500 uppercase tracking-wider px-3 py-2 whitespace-nowrap";
 const td = "px-3 py-2 text-right tabular-nums text-sm whitespace-nowrap";
+const thL = "text-left text-[10px] text-slate-500 uppercase tracking-wider px-3 py-2 whitespace-nowrap";
+const tdL = "px-3 py-2 text-left tabular-nums text-sm whitespace-nowrap";
 
 function NumField({ label, value, onChange, prefix, suffix, hint }: { label: string; value: string; onChange: (v: string) => void; prefix?: string; suffix?: string; hint?: string }) {
   return (
@@ -169,6 +171,8 @@ function PeriodChart({ series, sameMonth }: { series: SeriesRow[]; sameMonth: bo
   const lastActual = [...series].reverse().find((r) => r.cumActual !== null) ?? null;
   const end = series[series.length - 1] ?? null;
   const endExpected = end && end.kind === "expected" && end.cumExpected !== null ? end : null;
+  // The expected line leaves today's point upwards or downwards; the label goes on the other side.
+  const rising = !!(endExpected && lastActual && (endExpected.cumExpected as number) >= (lastActual.cumActual as number));
   const tick = (v: string) => (sameMonth ? String(Number(v.slice(8))) : `${Number(v.slice(8))}/${Number(v.slice(5, 7))}`);
   const axis = { fill: INK.muted, fontSize: 10 };
   const margin = { top: 22, right: 72, left: 0, bottom: 0 };
@@ -193,7 +197,7 @@ function PeriodChart({ series, sameMonth }: { series: SeriesRow[]; sameMonth: bo
           {hasExpected && <Line type="linear" dataKey="cumExpected" stroke={TOTAL} strokeWidth={2} strokeDasharray="6 4" dot={false} isAnimationActive={false} />}
           {lastActual && (
             <ReferenceDot x={lastActual.day} y={lastActual.cumActual as number} r={4} fill={TOTAL} stroke="#111827" strokeWidth={2}
-              label={{ value: `${hasExpected ? "idag " : ""}${plus(lastActual.cumActual as number)}`, position: hasExpected ? "top" : "right", fill: INK.primary, fontSize: 11 }} />
+              label={{ value: `${hasExpected ? "idag " : ""}${plus(lastActual.cumActual as number)}`, position: hasExpected ? (rising ? "bottom" : "top") : "right", fill: INK.primary, fontSize: 11 }} />
           )}
           {endExpected && (
             <ReferenceDot x={endExpected.day} y={endExpected.cumExpected as number} r={4} fill="#111827" stroke={TOTAL} strokeWidth={2}
@@ -243,6 +247,9 @@ type WhyCol = {
   roas: number | null;
   /** the ROAS on new orders at which the stretch lands on zero, with these renewals */
   roasNeeded: number | null;
+  /** new orders and paid renewals per day */
+  newCount: number;
+  renewalCount: number;
 };
 
 const roasForZero = (adSpend: number, fixed: number, renewals: number, be: number | null) =>
@@ -259,6 +266,8 @@ function whyOfRows(t: DayRow, days: number, key: string, label: string, hint: st
     profit: t.profit / days,
     roas: d.roasNew,
     roasNeeded: roasForZero(t.adSpend, t.fixed, d.renewalContribution, d.beRoas),
+    newCount: t.newOrders / days,
+    renewalCount: t.renewals / days,
   };
 }
 
@@ -274,6 +283,8 @@ function whyOfForecast(f: Forecast): WhyCol | null {
     profit: s.profit / s.days,
     roas: f.baseline.roas,
     roasNeeded: roasForZero(s.adSpend, s.fixed, s.renewalContribution, be),
+    newCount: f.baseline.newOrders,
+    renewalCount: s.renewals / s.days,
   };
 }
 
@@ -281,14 +292,17 @@ function WhyCard({ cols, phrase, beRoas, basis, onBasis, dimmed }: { cols: WhyCo
   const now = cols.find((c) => c.key === "period") ?? cols.find((c) => !c.expected) ?? null;
   const ahead = cols.find((c) => c.expected) ?? null;
   const cell = "px-4 py-2.5 text-right tabular-nums text-sm whitespace-nowrap";
-  const line = (label: string, hint: string, pick: (c: WhyCol) => number, strong = false) => (
+  const line = (label: string, hint: string, pick: (c: WhyCol) => number, strong = false, count?: (c: WhyCol) => string) => (
     <tr className={`border-b border-white/5 ${strong ? "bg-white/[0.02]" : ""}`}>
       <td className="px-4 py-2.5 text-left">
         <div className={`text-sm ${strong ? "text-white font-semibold" : "text-slate-200"}`}>{label}</div>
         {hint && <div className="text-[11px] text-slate-500">{hint}</div>}
       </td>
       {cols.map((c) => (
-        <td key={c.key} className={`${cell} ${strong ? "font-semibold text-base" : ""} ${profitColor(pick(c))}`}>{plus(pick(c))}</td>
+        <td key={c.key} className={`${cell} ${strong ? "font-semibold text-base" : ""}`}>
+          <div className={profitColor(pick(c))}>{plus(pick(c))}</div>
+          {count && <div className="text-[11px] text-slate-500 font-normal">{count(c)}</div>}
+        </td>
       ))}
     </tr>
   );
@@ -306,7 +320,7 @@ function WhyCard({ cols, phrase, beRoas, basis, onBasis, dimmed }: { cols: WhyCo
           )}
           {ahead && (
             <>
-              Framåt väntas förnyelserna ge <span className="text-white font-medium">{usd(ahead.renewals)} per dag</span>. Med samma annonser som nu blir det <span className={`font-medium ${profitColor(ahead.profit)}`}>{plus(ahead.profit)} per dag</span>.
+              Framåt väntas {nf(ahead.renewalCount, 1)} förnyelser per dag{now ? ` mot ${nf(now.renewalCount, 1)} nu` : ""}, och de ger <span className="text-white font-medium">{usd(ahead.renewals)} per dag</span>. Med samma annonser som nu blir det <span className={`font-medium ${profitColor(ahead.profit)}`}>{plus(ahead.profit)} per dag</span>.
             </>
           )}
         </p>
@@ -325,8 +339,8 @@ function WhyCard({ cols, phrase, beRoas, basis, onBasis, dimmed }: { cols: WhyCo
             </tr>
           </thead>
           <tbody>
-            {line("Nya ordrar efter annonser", "intäkt minus vara, frakt, avgifter och annonser", (c) => c.newAfterAds)}
-            {line("Förnyelser", "intäkt minus vara, frakt och avgifter", (c) => c.renewals)}
+            {line("Nya ordrar efter annonser", "intäkt minus vara, frakt, avgifter och annonser", (c) => c.newAfterAds, false, (c) => `${nf(c.newCount, 1)} ordrar per dag`)}
+            {line("Förnyelser", "intäkt minus vara, frakt och avgifter", (c) => c.renewals, false, (c) => `${nf(c.renewalCount, 1)} förnyelser per dag`)}
             {line("Fasta kostnader", "", (c) => -c.fixed)}
             {line("Resultat per dag", "", (c) => c.profit, true)}
             <tr className="border-b border-white/5">
@@ -412,7 +426,7 @@ function ForecastDetails({ forecast: f, dimmed }: { forecast: Forecast; dimmed: 
           <table className="w-full">
             <thead>
               <tr className="border-b border-white/5">
-                <th className={`${th} text-left`}>Dag</th>
+                <th className={thL}>Dag</th>
                 <th className={th}>Inplanerade dragningar</th>
                 <th className={th}>Väntade förnyelser</th>
                 <th className={th}>Nya ordrar</th>
@@ -427,7 +441,7 @@ function ForecastDetails({ forecast: f, dimmed }: { forecast: Forecast; dimmed: 
             <tbody>
               {f.days.map((d, i) => (
                 <tr key={d.day} className="border-b border-white/5 hover:bg-white/[0.02]">
-                  <td className={`${td} text-left text-slate-200`}>
+                  <td className={`${tdL} text-slate-200`}>
                     {dayLabel(d.day)}
                     {d.isToday && <span className="ml-2 px-1.5 py-0.5 rounded border border-cyan-500/20 bg-cyan-500/10 text-[10px] text-cyan-400">idag, hela dygnet</span>}
                   </td>
@@ -993,7 +1007,7 @@ export default function ProfitPage() {
                 sub={`ROAS ${ratio(derive(data.overview.yesterday).roasNew)} · ${nf(data.overview.yesterday.newOrders)} nya ordrar · ${nf(data.overview.yesterday.renewals)} förnyelser`} />
               <Tile label="Idag hittills" hint={`${dayLabel(report.today)} · pågår`} value={data.overview.today.profit}
                 sub={forecast?.days[0]?.isToday
-                  ? <>Väntas sluta på <span className="text-slate-200">{plus(forecast.days[0].profit)}</span> · ROAS {ratio(derive(data.overview.today).roasNew)} hittills</>
+                  ? <>Väntas sluta på <span className="text-slate-200">{plus(forecast.days[0].profit)}</span>{derive(data.overview.today).roasNew !== null ? ` · ROAS ${ratio(derive(data.overview.today).roasNew)} hittills` : ""}</>
                   : `ROAS ${ratio(derive(data.overview.today).roasNew)} · ${nf(data.overview.today.newOrders)} nya ordrar · ${nf(data.overview.today.renewals)} förnyelser`} />
               <Tile label={thisMonth ? `${cap(periodName)} hittills` : cap(periodName)} hint={`${nf(elapsedDays)} dagar`} value={totals.profit}
                 sub={`Snitt ${plus(totals.profit / Math.max(1, elapsedDays))} per dag · ROAS ${ratio(d.roasNew)}`} />
@@ -1036,7 +1050,7 @@ export default function ProfitPage() {
                 <table className="w-full">
                   <thead>
                     <tr className="border-b border-white/5">
-                      <th className={`${th} text-left`}>
+                      <th className={thL}>
                         <button onClick={() => setNewestFirst((v) => !v)} title={newestFirst ? "Nyast först – klicka för äldst först" : "Äldst först – klicka för nyast först"}
                           className="inline-flex items-center gap-1 uppercase tracking-wider hover:text-slate-300">
                           Dag {newestFirst ? <ArrowDown className="h-3 w-3" /> : <ArrowUp className="h-3 w-3" />}
@@ -1056,7 +1070,7 @@ export default function ProfitPage() {
                   </thead>
                   <tbody>
                     <tr className="border-b border-white/10 bg-white/[0.02] font-semibold">
-                      <td className={`${td} text-left text-white`}>Summa hittills</td>
+                      <td className={`${tdL} text-white`}>Summa hittills</td>
                       <td className={`${td} text-slate-200`}>{nf(totals.newOrders)}</td>
                       <td className={`${td} text-slate-200`}>{nf(totals.renewals)}</td>
                       <td className={`${td} text-white`}>{usd(totals.revenue)}</td>
@@ -1091,7 +1105,7 @@ export default function ProfitPage() {
                           <Fragment key={r.day}>
                             {divider}
                             <tr className="border-b border-white/5">
-                              <td className={`${td} text-left text-slate-500`}>
+                              <td className={`${tdL} text-slate-500`}>
                                 {dayLabel(e.day)}
                                 <span className="ml-2 px-1.5 py-0.5 rounded border border-white/10 text-[10px] text-slate-500">väntat</span>
                               </td>
@@ -1122,7 +1136,7 @@ export default function ProfitPage() {
                         <Fragment key={r.day}>
                           {divider}
                           <tr className={`border-b border-white/5 hover:bg-white/[0.02] ${x.partial ? "bg-cyan-500/[0.04]" : ""}`}>
-                            <td className={`${td} text-left text-slate-200`}>
+                            <td className={`${tdL} text-slate-200`}>
                               {dayLabel(x.day)}
                               {x.partial && <span className="ml-2 px-1.5 py-0.5 rounded border border-cyan-500/20 bg-cyan-500/10 text-[10px] text-cyan-400">idag, pågår</span>}
                             </td>
@@ -1194,17 +1208,17 @@ export default function ProfitPage() {
                   <table className="w-full">
                     <thead>
                       <tr className="border-b border-white/5">
-                        <th className={`${th} text-left`}>Kampanj</th>
+                        <th className={thL}>Kampanj</th>
                         <th className={th}>Annonskostnad i perioden</th>
-                        <th className={`${th} text-left`}>Räknas</th>
+                        <th className={thL}>Räknas</th>
                       </tr>
                     </thead>
                     <tbody>
                       {report.campaigns.map((c) => (
                         <tr key={c.id} className="border-b border-white/5">
-                          <td className={`${td} text-left ${c.included ? "text-slate-200" : "text-slate-500"}`}>{c.name}</td>
+                          <td className={`${tdL} ${c.included ? "text-slate-200" : "text-slate-500"}`}>{c.name}</td>
                           <td className={`${td} ${c.included ? "text-slate-300" : "text-slate-500"}`}>{usd(c.spend)}</td>
-                          <td className={`${td} text-left`}>
+                          <td className={`${tdL}`}>
                             {c.included
                               ? <span className="px-2 py-0.5 rounded border text-[11px] bg-emerald-500/10 text-emerald-400 border-emerald-500/20">ja</span>
                               : <span className="px-2 py-0.5 rounded border text-[11px] text-slate-500 border-white/10">nej</span>}
