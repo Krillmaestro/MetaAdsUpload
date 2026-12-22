@@ -190,6 +190,8 @@ export interface ForecastDay {
   /** of those, what is expected to be paid */
   renewals: number;
   renewalRevenue: number;
+  /** what the renewals leave after their own goods, shipping and fees */
+  renewalContribution: number;
   newOrders: number;
   newRevenue: number;
   revenue: number;
@@ -213,6 +215,8 @@ export interface ForecastSum {
   renewals: number;
   scheduled: number;
   scheduledValue: number;
+  renewalContribution: number;
+  fixed: number;
 }
 
 export interface Forecast {
@@ -256,7 +260,7 @@ export interface Forecast {
   };
 }
 
-const emptySum = (): ForecastSum => ({ days: 0, profit: 0, revenue: 0, renewalRevenue: 0, newRevenue: 0, adSpend: 0, renewals: 0, scheduled: 0, scheduledValue: 0 });
+const emptySum = (): ForecastSum => ({ days: 0, profit: 0, revenue: 0, renewalRevenue: 0, newRevenue: 0, adSpend: 0, renewals: 0, scheduled: 0, scheduledValue: 0, renewalContribution: 0, fixed: 0 });
 
 function addToSum(sum: ForecastSum, d: ForecastDay): void {
   sum.days += 1;
@@ -268,6 +272,8 @@ function addToSum(sum: ForecastSum, d: ForecastDay): void {
   sum.renewals += d.renewals;
   sum.scheduled += d.scheduled;
   sum.scheduledValue += d.scheduledValue;
+  sum.renewalContribution += d.renewalContribution;
+  sum.fixed += d.fixed;
 }
 
 /** Share of the current day (in tz) that is already over, 0..1. */
@@ -411,6 +417,8 @@ export function buildForecast(input: {
       cogs += n * perNewOrder.cogs;
       fees += n * (perNewOrder.revenue * (feeRate + subscriptionPct) + feeFixed);
     }
+    // Up to here cogs and fees hold the renewals alone.
+    let renewalCosts = cogs + fees;
     let newOrders = avg.newOrders * left;
     let newRevenue = avg.newRevenue * left;
     cogs += avg.newCogs * left;
@@ -425,6 +433,7 @@ export function buildForecast(input: {
       newRevenue += todayRow.newRevenue;
       cogs += todayRow.cogs;
       fees += todayRow.fees + todayRow.subscriptionFee;
+      renewalCosts += (todayRow.cogs - todayRow.newCogs) + (todayRow.fees - todayRow.newFees) + (todayRow.subscriptionFee - todayRow.newSubscriptionFee);
       refunds += todayRow.refunds + todayRow.chargebacks;
       adSpend += todayRow.adSpend;
     }
@@ -433,7 +442,7 @@ export function buildForecast(input: {
     days.push({
       day, isToday,
       scheduled: slot.scheduled, scheduledValue: slot.value,
-      renewals, renewalRevenue, newOrders, newRevenue,
+      renewals, renewalRevenue, renewalContribution: renewalRevenue - renewalCosts, newOrders, newRevenue,
       revenue, cogs, fees, refunds, adSpend, fixed,
       profit: revenue - cogs - fees - refunds - adSpend - fixed,
       actualProfit: isToday && todayRow ? todayRow.profit : null,

@@ -1,13 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AlertTriangle, ArrowDown, ArrowUp, Calculator, CircleDollarSign, Plus, RefreshCw, Settings2, Trash2, TrendingUp } from "lucide-react";
 import { toast } from "sonner";
-import { Bar, CartesianGrid, Cell, ComposedChart, Line, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { Bar, CartesianGrid, Cell, ComposedChart, Line, ReferenceDot, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import type { ProfitSettings } from "@/lib/profit/config";
-import type { DayRow, ProfitReport } from "@/lib/profit/engine";
-import type { Forecast, ForecastSum } from "@/lib/profit/forecast";
+import { sumRows, type DayRow, type ProfitReport } from "@/lib/profit/engine";
+import type { Forecast } from "@/lib/profit/forecast";
 import type { ProfitOverview } from "@/lib/profit/sync";
 import { INK, PALETTE_SLOTS } from "@/lib/work-palette";
 
@@ -25,23 +25,16 @@ type Payload = {
   sync: { ordersSyncedAt: string | null; adsSyncedAt: string | null; lastError: string | null; shopifyConfigured: boolean; stale: boolean };
 };
 
-type PresetKey = "today" | "yesterday" | "7" | "14" | "30" | "month" | "lastMonth" | "all" | "custom";
-const PRESETS: { key: PresetKey; label: string }[] = [
-  { key: "today", label: "Idag" },
-  { key: "yesterday", label: "Igår" },
-  { key: "7", label: "7 dagar" },
-  { key: "14", label: "14 dagar" },
-  { key: "30", label: "30 dagar" },
-  { key: "month", label: "Denna månad" },
-  { key: "lastMonth", label: "Förra månaden" },
-  { key: "all", label: "Allt" },
-];
+/** "month" = the running month, "YYYY-MM" = an earlier one, "all" = since the first order, "custom" = the date fields. */
+type Period = string;
 
 // ─── Formatting ──────────────────────────────────────────────────────────────
 
 const nf = (n: number, d = 0) => n.toLocaleString("sv-SE", { minimumFractionDigits: d, maximumFractionDigits: d });
 /** $1 234 / −$263 — dollars, Swedish digit grouping. */
 const usd = (n: number, d = 0) => `${n < -0.0049 ? "−" : ""}$${nf(Math.abs(n), d)}`;
+/** A result with its sign spelled out: +$152 / −$546. */
+const plus = (n: number, d = 0) => `${n > 0.0049 ? "+" : ""}${usd(n, d)}`;
 const pct = (n: number | null, d = 0) => (n === null || !Number.isFinite(n) ? "–" : `${nf(n * 100, d)} %`);
 const ratio = (n: number | null) => (n === null || !Number.isFinite(n) ? "–" : nf(n, 2));
 const dayLabel = (day: string) =>
@@ -54,21 +47,19 @@ const addDays = (day: string, n: number) => {
   return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10);
 };
 
-/** Calendar range for a preset. N days = N full days up to yesterday, like Ads Manager. */
-function rangeFor(key: PresetKey, today: string, first: string | null): { from: string; to: string } {
-  const yesterday = addDays(today, -1);
-  switch (key) {
-    case "today": return { from: today, to: today };
-    case "yesterday": return { from: yesterday, to: yesterday };
-    case "7": case "14": case "30": return { from: addDays(today, -Number(key)), to: yesterday };
-    case "month": return { from: `${today.slice(0, 8)}01`, to: today };
-    case "lastMonth": {
-      const end = addDays(`${today.slice(0, 8)}01`, -1);
-      return { from: `${end.slice(0, 8)}01`, to: end };
-    }
-    case "all": return { from: first ?? addDays(today, -60), to: today };
-    default: return { from: addDays(today, -30), to: yesterday };
-  }
+const monthEndOf = (day: string) => {
+  const [y, m] = day.split("-").map(Number);
+  return `${day.slice(0, 8)}${String(new Date(Date.UTC(y, m, 0)).getUTCDate()).padStart(2, "0")}`;
+};
+const monthName = (day: string) => new Date(`${day.slice(0, 7)}-15T12:00:00Z`).toLocaleDateString("sv-SE", { month: "long", timeZone: "UTC" });
+const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+
+/** Calendar range for a period. A month that is still running ends today. */
+function rangeFor(period: Period, today: string, first: string | null): { from: string; to: string } {
+  if (period === "all") return { from: first ?? addDays(today, -60), to: today };
+  const ym = /^\d{4}-\d{2}$/.test(period) ? period : today.slice(0, 7);
+  const end = monthEndOf(`${ym}-01`);
+  return { from: `${ym}-01`, to: end > today ? today : end };
 }
 
 // ─── Derived numbers ─────────────────────────────────────────────────────────
@@ -99,33 +90,16 @@ function roasColor(roas: number | null, be: number | null) {
 
 // ─── Small pieces ────────────────────────────────────────────────────────────
 
-function WindowTile({ title, hint, row }: { title: string; hint: string; row: DayRow }) {
-  const d = derive(row);
+/** One headline number with a single line of context under it. */
+function Tile({ label, hint, value, sub }: { label: string; hint?: string; value: number; sub: ReactNode }) {
   return (
     <div className="rounded-xl border border-white/5 bg-[#111827] p-4">
       <div className="flex items-baseline justify-between gap-2">
-        <span className="text-[11px] uppercase tracking-wider text-slate-500">{title}</span>
-        <span className="text-[10px] text-slate-600">{hint}</span>
+        <span className="text-[11px] uppercase tracking-wider text-slate-400">{label}</span>
+        {hint && <span className="text-[10px] text-slate-600 whitespace-nowrap">{hint}</span>}
       </div>
-      <div className={`mt-1 text-2xl font-semibold tabular-nums ${profitColor(row.profit)}`}>{usd(row.profit)}</div>
-      <div className="mt-2 grid grid-cols-3 gap-2 text-[11px]">
-        <div><div className="text-slate-600">Intäkt</div><div className="text-slate-300 tabular-nums">{usd(row.revenue)}</div></div>
-        <div><div className="text-slate-600">Annonser</div><div className="text-slate-300 tabular-nums">{usd(row.adSpend)}</div></div>
-        <div><div className="text-slate-600">ROAS</div><div className={`tabular-nums ${roasColor(d.roasNew, d.beRoas)}`}>{ratio(d.roasNew)}</div></div>
-      </div>
-      <div className="mt-1.5 text-[11px] text-slate-600">
-        {nf(row.newOrders)} nya · {nf(row.renewals)} förnyelser
-      </div>
-    </div>
-  );
-}
-
-function Kpi({ label, value, sub, tone }: { label: string; value: string; sub?: string; tone?: string }) {
-  return (
-    <div className="rounded-xl border border-white/5 bg-[#111827] p-4">
-      <div className="text-[11px] uppercase tracking-wider text-slate-500">{label}</div>
-      <div className={`mt-1 text-xl font-semibold tabular-nums ${tone ?? "text-white"}`}>{value}</div>
-      {sub && <div className="mt-1 text-[11px] text-slate-500">{sub}</div>}
+      <div className={`mt-1.5 text-3xl font-semibold ${profitColor(value)}`}>{plus(value)}</div>
+      <div className="mt-1.5 text-xs text-slate-400 leading-relaxed">{sub}</div>
     </div>
   );
 }
@@ -154,59 +128,229 @@ const toNum = (s: string) => {
 };
 const numStr = (n: number | null, d = 2) => (n === null || !Number.isFinite(n) ? "" : String(Math.round(n * 10 ** d) / 10 ** d).replace(".", ","));
 
-// ─── Forecast ────────────────────────────────────────────────────────────────
+// ─── The period in one picture ───────────────────────────────────────────────
 
-function ForecastTile({ title, hint, value, sum, perDay, rows }: { title: string; hint: string; value: number; sum?: Pick<ForecastSum, "days" | "renewalRevenue" | "newRevenue" | "adSpend">; perDay?: boolean; rows?: { label: string; value: number }[] }) {
+/** One day on the chart and in the day list: real up to today, expected after it. */
+type SeriesRow = {
+  day: string;
+  kind: "actual" | "today" | "expected";
+  /** the day's result: real for days that are over or running, expected for the days ahead */
+  bar: number;
+  /** today only: where the day is expected to end */
+  dayExpected: number | null;
+  /** running total of real results */
+  cumActual: number | null;
+  /** running total with the expected days added; starts at the last finished day */
+  cumExpected: number | null;
+};
+
+function ChartTip({ row }: { row: SeriesRow | undefined }) {
+  if (!row) return null;
+  const cum = row.kind === "expected" ? row.cumExpected : row.cumActual;
+  const line = (label: string, value: string) => (
+    <div className="flex justify-between gap-6"><span className="text-slate-400">{label}</span><span className="tabular-nums text-white">{value}</span></div>
+  );
   return (
-    <div className="rounded-xl border border-white/5 bg-[#0a0e1a] p-4">
-      <div className="flex items-baseline justify-between gap-2">
-        <span className="text-[11px] uppercase tracking-wider text-slate-500">{title}</span>
-        <span className="text-[10px] text-slate-600">{hint}</span>
-      </div>
-      <div className={`mt-1 text-2xl font-semibold tabular-nums ${profitColor(value)}`}>{usd(value)}</div>
-      {sum && (
-        <div className="mt-2 grid grid-cols-3 gap-2 text-[11px]">
-          <div><div className="text-slate-600">Förnyelser</div><div className="text-slate-300 tabular-nums">{usd(sum.renewalRevenue)}</div></div>
-          <div><div className="text-slate-600">Nya ordrar</div><div className="text-slate-300 tabular-nums">{usd(sum.newRevenue)}</div></div>
-          <div><div className="text-slate-600">Annonser</div><div className="text-slate-300 tabular-nums">{usd(sum.adSpend)}</div></div>
-        </div>
-      )}
-      {rows && (
-        <div className="mt-2 grid grid-cols-2 gap-2 text-[11px]">
-          {rows.map((r) => (
-            <div key={r.label}><div className="text-slate-600">{r.label}</div><div className={`tabular-nums ${profitColor(r.value)}`}>{usd(r.value)}</div></div>
-          ))}
-        </div>
-      )}
-      {sum && perDay && sum.days > 0 && <div className="mt-1.5 text-[11px] text-slate-600">{usd(value / sum.days)} per dag</div>}
+    <div className="rounded-xl border border-white/10 bg-[#0f1629] px-3 py-2 text-xs shadow-lg space-y-1">
+      <div className="text-slate-200 font-medium">{dayLabel(row.day)}{row.kind === "expected" ? " · väntat" : row.kind === "today" ? " · pågår" : ""}</div>
+      {line(row.kind === "expected" ? "Väntad vinst" : row.kind === "today" ? "Vinst hittills" : "Vinst", plus(row.bar))}
+      {row.dayExpected !== null && line("Dagen väntas sluta på", plus(row.dayExpected))}
+      {cum !== null && line(row.kind === "expected" ? "Sammanlagt, väntat" : "Sammanlagt", plus(cum))}
     </div>
   );
 }
 
-function ForecastSection({ forecast: f, basis, onBasis, dimmed }: { forecast: Forecast; basis: Basis; onBasis: (b: Basis) => void; dimmed: boolean }) {
-  const [showAll, setShowAll] = useState(false);
-  const todayRow = f.days[0];
-  const monthName = new Date(`${f.month.start}T12:00:00Z`).toLocaleDateString("sv-SE", { month: "long", timeZone: "UTC" });
-  const running = useMemo(
-    () => f.days.reduce<{ day: string; profit: number; cumulative: number }[]>((rows, d) => {
-      const prev = rows.length ? rows[rows.length - 1].cumulative : 0;
-      rows.push({ day: d.day, profit: Math.round(d.profit), cumulative: Math.round(prev + d.profit) });
-      return rows;
-    }, []),
-    [f.days]
+/**
+ * Two plots on one time axis instead of two scales in one plot: the running total on top,
+ * the single days below. Real results are solid; expected ones are dashed and pale.
+ */
+function PeriodChart({ series, sameMonth }: { series: SeriesRow[]; sameMonth: boolean }) {
+  const hasExpected = series.some((r) => r.kind === "expected");
+  const lastActual = [...series].reverse().find((r) => r.cumActual !== null) ?? null;
+  const end = series[series.length - 1] ?? null;
+  const endExpected = end && end.kind === "expected" && end.cumExpected !== null ? end : null;
+  const tick = (v: string) => (sameMonth ? String(Number(v.slice(8))) : `${Number(v.slice(8))}/${Number(v.slice(5, 7))}`);
+  const axis = { fill: INK.muted, fontSize: 10 };
+  const margin = { top: 22, right: 72, left: 0, bottom: 0 };
+
+  return (
+    <div>
+      <div className="flex items-center justify-between gap-3 flex-wrap mb-1">
+        <span className="text-[11px] uppercase tracking-wider text-slate-500">Sammanlagt sedan {dayLabel(series[0].day)}</span>
+        <span className="text-[11px] text-slate-500 flex items-center gap-3">
+          <span className="flex items-center gap-1.5"><span className="inline-block h-0.5 w-4" style={{ background: TOTAL }} /> verkligt</span>
+          {hasExpected && <span className="flex items-center gap-1.5"><span className="inline-block w-4 border-t-2 border-dashed" style={{ borderColor: TOTAL }} /> väntat</span>}
+        </span>
+      </div>
+      <ResponsiveContainer width="100%" height={190}>
+        <ComposedChart data={series} syncId="profit-period" margin={margin}>
+          <CartesianGrid stroke={INK.grid} vertical={false} />
+          <XAxis dataKey="day" hide />
+          <YAxis tick={axis} tickFormatter={(v) => usd(Number(v))} width={60} />
+          <Tooltip content={({ active, payload }) => (active ? <ChartTip row={payload?.[0]?.payload as SeriesRow | undefined} /> : null)} cursor={{ stroke: INK.axis }} />
+          <ReferenceLine y={0} stroke={INK.axis} />
+          <Line type="linear" dataKey="cumActual" stroke={TOTAL} strokeWidth={2} dot={false} isAnimationActive={false} />
+          {hasExpected && <Line type="linear" dataKey="cumExpected" stroke={TOTAL} strokeWidth={2} strokeDasharray="6 4" dot={false} isAnimationActive={false} />}
+          {lastActual && (
+            <ReferenceDot x={lastActual.day} y={lastActual.cumActual as number} r={4} fill={TOTAL} stroke="#111827" strokeWidth={2}
+              label={{ value: `${hasExpected ? "idag " : ""}${plus(lastActual.cumActual as number)}`, position: hasExpected ? "top" : "right", fill: INK.primary, fontSize: 11 }} />
+          )}
+          {endExpected && (
+            <ReferenceDot x={endExpected.day} y={endExpected.cumExpected as number} r={4} fill="#111827" stroke={TOTAL} strokeWidth={2}
+              label={{ value: plus(endExpected.cumExpected as number), position: "right", fill: INK.primary, fontSize: 11 }} />
+          )}
+        </ComposedChart>
+      </ResponsiveContainer>
+
+      <div className="flex items-center justify-between gap-3 flex-wrap mt-3 mb-1">
+        <span className="text-[11px] uppercase tracking-wider text-slate-500">Per dag</span>
+        <span className="text-[11px] text-slate-500 flex items-center gap-3">
+          <span className="flex items-center gap-1.5"><span className="inline-block h-2 w-2 rounded-sm" style={{ background: PLUS }} /> plus</span>
+          <span className="flex items-center gap-1.5"><span className="inline-block h-2 w-2 rounded-sm" style={{ background: MINUS }} /> minus</span>
+          {hasExpected && <span className="flex items-center gap-1.5"><span className="inline-block h-2 w-2 rounded-sm opacity-40" style={{ background: PLUS }} /> ljus = väntat</span>}
+        </span>
+      </div>
+      <ResponsiveContainer width="100%" height={140}>
+        <ComposedChart data={series} syncId="profit-period" margin={{ ...margin, top: 5 }}>
+          <CartesianGrid stroke={INK.grid} vertical={false} />
+          <XAxis dataKey="day" tick={axis} tickFormatter={tick} minTickGap={12} />
+          <YAxis tick={axis} tickFormatter={(v) => usd(Number(v))} width={60} />
+          <Tooltip content={() => null} cursor={{ fill: "rgba(255,255,255,0.04)" }} />
+          <ReferenceLine y={0} stroke={INK.axis} />
+          <Bar dataKey="bar" radius={[3, 3, 0, 0]} maxBarSize={22} isAnimationActive={false}>
+            {series.map((x) => <Cell key={x.day} fill={x.bar >= 0 ? PLUS : MINUS} fillOpacity={x.kind === "expected" ? 0.35 : 1} />)}
+          </Bar>
+        </ComposedChart>
+      </ResponsiveContainer>
+    </div>
   );
-  const visible = showAll ? f.days : f.days.slice(0, 8);
-  const { first, later } = f.subs;
-  const stale = f.subs.ageHours !== null && f.subs.ageHours > 36;
+}
+
+// ─── Why the result is what it is ────────────────────────────────────────────
+
+/** The result per day split into its three parts, for one stretch of days. */
+type WhyCol = {
+  key: string;
+  label: string;
+  hint: string;
+  expected: boolean;
+  /** new orders: revenue minus goods, shipping, fees, refunds and the ads that bought them */
+  newAfterAds: number;
+  /** renewals: revenue minus goods, shipping and fees */
+  renewals: number;
+  fixed: number;
+  profit: number;
+  roas: number | null;
+  /** the ROAS on new orders at which the stretch lands on zero, with these renewals */
+  roasNeeded: number | null;
+};
+
+const roasForZero = (adSpend: number, fixed: number, renewals: number, be: number | null) =>
+  be !== null && adSpend > 0 ? Math.max(0, ((adSpend + fixed - renewals) / adSpend) * be) : null;
+
+function whyOfRows(t: DayRow, days: number, key: string, label: string, hint: string): WhyCol | null {
+  if (days <= 0) return null;
+  const d = derive(t);
+  return {
+    key, label, hint, expected: false,
+    newAfterAds: (t.profit + t.fixed - d.renewalContribution) / days,
+    renewals: d.renewalContribution / days,
+    fixed: t.fixed / days,
+    profit: t.profit / days,
+    roas: d.roasNew,
+    roasNeeded: roasForZero(t.adSpend, t.fixed, d.renewalContribution, d.beRoas),
+  };
+}
+
+function whyOfForecast(f: Forecast): WhyCol | null {
+  const s = f.next28;
+  if (s.days <= 0) return null;
+  const be = f.baseline.newContribution > 0 ? f.baseline.newRevenue / f.baseline.newContribution : null;
+  return {
+    key: "ahead", label: "Väntat framåt", hint: `kommande ${nf(s.days)} dagar`, expected: true,
+    newAfterAds: (s.profit + s.fixed - s.renewalContribution) / s.days,
+    renewals: s.renewalContribution / s.days,
+    fixed: s.fixed / s.days,
+    profit: s.profit / s.days,
+    roas: f.baseline.roas,
+    roasNeeded: roasForZero(s.adSpend, s.fixed, s.renewalContribution, be),
+  };
+}
+
+function WhyCard({ cols, phrase, beRoas, basis, onBasis, dimmed }: { cols: WhyCol[]; phrase: string; beRoas: number | null; basis: Basis; onBasis: (b: Basis) => void; dimmed: boolean }) {
+  const now = cols.find((c) => c.key === "period") ?? cols.find((c) => !c.expected) ?? null;
+  const ahead = cols.find((c) => c.expected) ?? null;
+  const cell = "px-4 py-2.5 text-right tabular-nums text-sm whitespace-nowrap";
+  const line = (label: string, hint: string, pick: (c: WhyCol) => number, strong = false) => (
+    <tr className={`border-b border-white/5 ${strong ? "bg-white/[0.02]" : ""}`}>
+      <td className="px-4 py-2.5 text-left">
+        <div className={`text-sm ${strong ? "text-white font-semibold" : "text-slate-200"}`}>{label}</div>
+        {hint && <div className="text-[11px] text-slate-500">{hint}</div>}
+      </td>
+      {cols.map((c) => (
+        <td key={c.key} className={`${cell} ${strong ? "font-semibold text-base" : ""} ${profitColor(pick(c))}`}>{plus(pick(c))}</td>
+      ))}
+    </tr>
+  );
 
   return (
     <div className={`rounded-xl border border-white/5 bg-[#111827] overflow-hidden ${dimmed ? "opacity-60" : ""}`}>
-      <div className="p-4 border-b border-white/5 flex items-start justify-between gap-3 flex-wrap">
-        <div>
-          <h3 className="text-sm font-semibold text-white flex items-center gap-2"><TrendingUp className="h-4 w-4 text-cyan-400" /> Prognos: förväntat resultat dag för dag</h3>
-          <p className="text-[11px] text-slate-500 mt-1">Förnyelser enligt Loops inplanerade dragningar. Nya ordrar och annonser på snittet för de senaste {basis} dagarna.</p>
-        </div>
-        <div className="flex items-center gap-1.5">
+      <div className="p-4 border-b border-white/5">
+        <h3 className="text-sm font-semibold text-white">Varför blir det så? Räknat per dag</h3>
+        <p className="mt-2 text-sm text-slate-300 leading-relaxed max-w-4xl">
+          {now && (
+            <>
+              {cap(phrase)} {now.newAfterAds < 0 ? "kostar" : "ger"} nya ordrar <span className="text-white font-medium">{usd(Math.abs(now.newAfterAds))} per dag</span> efter annonser,
+              och förnyelserna ger <span className="text-white font-medium">{usd(now.renewals)} per dag</span>. Med fasta kostnader blir det <span className={`font-medium ${profitColor(now.profit)}`}>{plus(now.profit)} per dag</span>.{" "}
+            </>
+          )}
+          {ahead && (
+            <>
+              Framåt väntas förnyelserna ge <span className="text-white font-medium">{usd(ahead.renewals)} per dag</span>. Med samma annonser som nu blir det <span className={`font-medium ${profitColor(ahead.profit)}`}>{plus(ahead.profit)} per dag</span>.
+            </>
+          )}
+        </p>
+      </div>
+      <div className="overflow-x-auto">
+        <table className="w-full">
+          <thead>
+            <tr className="border-b border-white/5">
+              <th className="px-4 py-2 text-left text-[10px] text-slate-500 uppercase tracking-wider">Per dag</th>
+              {cols.map((c) => (
+                <th key={c.key} className="px-4 py-2 text-right whitespace-nowrap">
+                  <div className="text-[10px] text-slate-400 uppercase tracking-wider">{c.label}</div>
+                  <div className="text-[10px] text-slate-600 font-normal">{c.hint}</div>
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {line("Nya ordrar efter annonser", "intäkt minus vara, frakt, avgifter och annonser", (c) => c.newAfterAds)}
+            {line("Förnyelser", "intäkt minus vara, frakt och avgifter", (c) => c.renewals)}
+            {line("Fasta kostnader", "", (c) => -c.fixed)}
+            {line("Resultat per dag", "", (c) => c.profit, true)}
+            <tr className="border-b border-white/5">
+              <td className="px-4 py-2.5 text-left">
+                <div className="text-sm text-slate-200">ROAS på nya ordrar</div>
+                <div className="text-[11px] text-slate-500">nya ordrars intäkt delat med annonserna</div>
+              </td>
+              {cols.map((c) => <td key={c.key} className={`${cell} font-medium ${roasColor(c.roas, c.roasNeeded)}`}>{ratio(c.roas)}</td>)}
+            </tr>
+            <tr>
+              <td className="px-4 py-2.5 text-left">
+                <div className="text-sm text-slate-200">ROAS som krävs för att gå plus</div>
+                <div className="text-[11px] text-slate-500">med de förnyelserna</div>
+              </td>
+              {cols.map((c) => <td key={c.key} className={`${cell} text-slate-300`}>{ratio(c.roasNeeded)}</td>)}
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div className="p-3 border-t border-white/5 flex items-center justify-between gap-3 flex-wrap">
+        <span className="text-[11px] text-slate-500">
+          Utan förnyelser krävs ROAS {ratio(beRoas)} för att första köpet ska bära sig. Väntat framåt räknar med samma annonser och ROAS som snittet för de senaste {basis} dagarna.
+        </span>
+        <span className="flex items-center gap-1.5">
           <span className="text-[11px] text-slate-500 mr-1">Snitt från</span>
           {([7, 14, 30] as Basis[]).map((b) => (
             <button key={b} onClick={() => onBasis(b)}
@@ -214,7 +358,28 @@ function ForecastSection({ forecast: f, basis, onBasis, dimmed }: { forecast: Fo
               {b} dagar
             </button>
           ))}
-        </div>
+        </span>
+      </div>
+    </div>
+  );
+}
+
+// ─── What the forecast rests on ──────────────────────────────────────────────
+
+function ForecastDetails({ forecast: f, dimmed }: { forecast: Forecast; dimmed: boolean }) {
+  const [showDays, setShowDays] = useState(false);
+  const running = useMemo(
+    () => f.days.reduce<number[]>((rows, d) => { rows.push((rows.length ? rows[rows.length - 1] : 0) + d.profit); return rows; }, []),
+    [f.days]
+  );
+  const { first, later } = f.subs;
+  const stale = f.subs.ageHours !== null && f.subs.ageHours > 36;
+
+  return (
+    <div className={`rounded-xl border border-white/5 bg-[#111827] overflow-hidden ${dimmed ? "opacity-60" : ""}`}>
+      <div className="p-4 border-b border-white/5">
+        <h3 className="text-sm font-semibold text-white flex items-center gap-2"><TrendingUp className="h-4 w-4 text-cyan-400" /> Prenumerationerna bakom prognosen</h3>
+        <p className="text-[11px] text-slate-500 mt-1">Förnyelserna räknas från Loops inplanerade dragningar, viktade med hur ofta en dragning brukar bli betald.</p>
       </div>
 
       {!f.hasSubscriptions && (
@@ -228,96 +393,57 @@ function ForecastSection({ forecast: f, basis, onBasis, dimmed }: { forecast: Fo
         </div>
       )}
 
-      <div className="p-4 grid gap-3 grid-cols-1 sm:grid-cols-2 xl:grid-cols-4">
-        <ForecastTile title="Idag väntas sluta på" hint={todayRow?.actualProfit !== null && todayRow ? `hittills ${usd(todayRow.actualProfit)}` : "pågår"} value={todayRow?.profit ?? 0}
-          sum={todayRow ? { days: 1, renewalRevenue: todayRow.renewalRevenue, newRevenue: todayRow.newRevenue, adSpend: todayRow.adSpend } : undefined} />
-        <ForecastTile title="Kommande 7 dagar" hint="från imorgon" value={f.next7.profit} sum={f.next7} perDay />
-        <ForecastTile title="Kommande 28 dagar" hint="en hel dragningscykel" value={f.next28.profit} sum={f.next28} perDay />
-        <ForecastTile title={`${monthName} väntas sluta på`} hint={`${nf(f.month.daysLeft)} dagar kvar`} value={f.month.expected}
-          rows={[{ label: "Hittills, till och med igår", value: f.month.actual }, { label: "Idag och resten", value: f.month.ahead }]} />
-      </div>
-
       {f.hasSubscriptions && (
-        <div className="mx-4 mt-3 grid gap-px grid-cols-2 lg:grid-cols-4 rounded-lg overflow-hidden border border-white/5 bg-white/5">
-          <div className="bg-[#0a0e1a] p-3"><div className="text-[10px] uppercase tracking-wider text-slate-500">MRR enligt Loop</div><div className="mt-0.5 text-base font-semibold text-white tabular-nums">{usd(f.subs.loopMrr ?? f.subs.mrr)}</div></div>
-          <div className="bg-[#0a0e1a] p-3"><div className="text-[10px] uppercase tracking-wider text-slate-500">Aktiva prenumerationer</div><div className="mt-0.5 text-base font-semibold text-white tabular-nums">{nf(f.subs.active)}</div><div className="text-[11px] text-slate-600">{nf(f.subs.paused)} pausade · {nf(f.subs.failing)} med betalfel</div></div>
-          <div className="bg-[#0a0e1a] p-3"><div className="text-[10px] uppercase tracking-wider text-slate-500">Inplanerat 28 dagar</div><div className="mt-0.5 text-base font-semibold text-white tabular-nums">{usd(f.next28.scheduledValue)}</div><div className="text-[11px] text-slate-600">{nf(f.next28.scheduled)} dragningar</div></div>
-          <div className="bg-[#0a0e1a] p-3"><div className="text-[10px] uppercase tracking-wider text-slate-500">Väntas bli betalt</div><div className="mt-0.5 text-base font-semibold text-white tabular-nums">{usd(f.next28.renewalRevenue)}</div><div className="text-[11px] text-slate-600">{nf(f.next28.renewals)} dragningar · {pct(f.next28.scheduledValue > 0 ? f.next28.renewalRevenue / f.next28.scheduledValue : null)} av beloppet</div></div>
+        <div className="m-4 grid gap-px grid-cols-2 lg:grid-cols-4 rounded-lg overflow-hidden border border-white/5 bg-white/5">
+          <div className="bg-[#0a0e1a] p-3"><div className="text-[10px] uppercase tracking-wider text-slate-500">MRR enligt Loop</div><div className="mt-0.5 text-base font-semibold text-white">{usd(f.subs.loopMrr ?? f.subs.mrr)}</div></div>
+          <div className="bg-[#0a0e1a] p-3"><div className="text-[10px] uppercase tracking-wider text-slate-500">Aktiva prenumerationer</div><div className="mt-0.5 text-base font-semibold text-white">{nf(f.subs.active)}</div><div className="text-[11px] text-slate-600">{nf(f.subs.paused)} pausade · {nf(f.subs.failing)} med betalfel</div></div>
+          <div className="bg-[#0a0e1a] p-3"><div className="text-[10px] uppercase tracking-wider text-slate-500">Inplanerat 28 dagar</div><div className="mt-0.5 text-base font-semibold text-white">{usd(f.next28.scheduledValue)}</div><div className="text-[11px] text-slate-600">{nf(f.next28.scheduled)} dragningar</div></div>
+          <div className="bg-[#0a0e1a] p-3"><div className="text-[10px] uppercase tracking-wider text-slate-500">Väntas bli betalt</div><div className="mt-0.5 text-base font-semibold text-white">{usd(f.next28.renewalRevenue)}</div><div className="text-[11px] text-slate-600">{nf(f.next28.renewals)} dragningar · {pct(f.next28.scheduledValue > 0 ? f.next28.renewalRevenue / f.next28.scheduledValue : null)} av beloppet</div></div>
         </div>
       )}
 
-      <div className="p-4">
-        <div className="flex items-center justify-end mb-2">
-          <span className="text-[11px] text-slate-500 flex items-center gap-3">
-            <span className="flex items-center gap-1.5"><span className="inline-block h-2 w-2 rounded-sm" style={{ background: PLUS }} /> väntat plus</span>
-            <span className="flex items-center gap-1.5"><span className="inline-block h-2 w-2 rounded-sm" style={{ background: MINUS }} /> väntat minus</span>
-            <span className="flex items-center gap-1.5"><span className="inline-block h-0.5 w-4" style={{ background: TOTAL }} /> sammanlagt från idag</span>
-          </span>
-        </div>
-        <ResponsiveContainer width="100%" height={220}>
-          <ComposedChart data={running} margin={{ top: 5, right: 0, left: 0, bottom: 0 }}>
-            <CartesianGrid strokeDasharray="3 3" stroke={INK.grid} vertical={false} />
-            <XAxis dataKey="day" tick={{ fill: INK.muted, fontSize: 10 }} tickFormatter={(v) => `${Number(String(v).slice(8))}/${Number(String(v).slice(5, 7))}`} minTickGap={16} />
-            <YAxis yAxisId="day" tick={{ fill: INK.muted, fontSize: 10 }} tickFormatter={(v) => usd(Number(v))} width={56} />
-            <YAxis yAxisId="sum" orientation="right" tick={{ fill: INK.muted, fontSize: 10 }} tickFormatter={(v) => usd(Number(v))} width={60} />
-            <Tooltip
-              contentStyle={{ background: "#0f1629", border: "1px solid rgba(255,255,255,0.1)", borderRadius: 12, fontSize: 12 }}
-              labelStyle={{ color: "#e2e8f0" }}
-              labelFormatter={(v) => dayLabel(String(v))}
-              formatter={(value, name) => [usd(Number(value)), name === "profit" ? "Väntad vinst" : "Sammanlagt"]}
-              cursor={{ fill: "rgba(255,255,255,0.03)" }}
-            />
-            <ReferenceLine yAxisId="day" y={0} stroke={INK.axis} />
-            <Bar yAxisId="day" dataKey="profit" radius={[3, 3, 0, 0]} maxBarSize={26} fillOpacity={0.7}>
-              {running.map((x) => <Cell key={x.day} fill={x.profit >= 0 ? PLUS : MINUS} />)}
-            </Bar>
-            <Line yAxisId="sum" type="monotone" dataKey="cumulative" stroke={TOTAL} strokeWidth={2} dot={false} />
-          </ComposedChart>
-        </ResponsiveContainer>
+      <div className="px-4 py-2 border-t border-white/5">
+        <button onClick={() => setShowDays(!showDays)} className="text-xs text-cyan-400 hover:underline">
+          {showDays ? "Dölj dagarna" : `Visa de kommande ${nf(Math.max(0, f.days.length - 1))} dagarna dag för dag`}
+        </button>
       </div>
-
-      <div className="overflow-x-auto border-t border-white/5">
-        <table className="w-full">
-          <thead>
-            <tr className="border-b border-white/5">
-              <th className={`${th} text-left`}>Dag</th>
-              <th className={th}>Inplanerade dragningar</th>
-              <th className={th}>Väntade förnyelser</th>
-              <th className={th}>Nya ordrar</th>
-              <th className={th}>Intäkt</th>
-              <th className={th}>Vara + frakt</th>
-              <th className={th}>Avgifter</th>
-              <th className={th}>Annonser</th>
-              <th className={th}>Väntad vinst</th>
-              <th className={th}>Sammanlagt</th>
-            </tr>
-          </thead>
-          <tbody>
-            {visible.map((d, i) => (
-              <tr key={d.day} className="border-b border-white/5 hover:bg-white/[0.02]">
-                <td className={`${td} text-left text-slate-200`}>
-                  {dayLabel(d.day)}
-                  {d.isToday && <span className="ml-2 px-1.5 py-0.5 rounded border border-cyan-500/20 bg-cyan-500/10 text-[10px] text-cyan-400">idag, hela dygnet</span>}
-                </td>
-                <td className={`${td} text-slate-400`}>{d.scheduled > 0 ? `${nf(d.scheduled)} st · ${usd(d.scheduledValue)}` : "–"}</td>
-                <td className={`${td} text-slate-300`}>{nf(d.renewals, 1)} st · {usd(d.renewalRevenue)}</td>
-                <td className={`${td} text-slate-300`}>{nf(d.newOrders, 1)} st · {usd(d.newRevenue)}</td>
-                <td className={`${td} text-slate-200`}>{usd(d.revenue)}</td>
-                <td className={`${td} text-slate-400`}>{usd(-d.cogs)}</td>
-                <td className={`${td} text-slate-400`}>{usd(-d.fees)}</td>
-                <td className={`${td} text-slate-400`}>{usd(-d.adSpend)}</td>
-                <td className={`${td} font-semibold ${profitColor(d.profit)}`}>{usd(d.profit)}</td>
-                <td className={`${td} ${profitColor(running[i]?.cumulative ?? 0)}`}>{usd(running[i]?.cumulative ?? 0)}</td>
+      {showDays && (
+        <div className="overflow-x-auto border-t border-white/5">
+          <table className="w-full">
+            <thead>
+              <tr className="border-b border-white/5">
+                <th className={`${th} text-left`}>Dag</th>
+                <th className={th}>Inplanerade dragningar</th>
+                <th className={th}>Väntade förnyelser</th>
+                <th className={th}>Nya ordrar</th>
+                <th className={th}>Intäkt</th>
+                <th className={th}>Vara + frakt</th>
+                <th className={th}>Avgifter</th>
+                <th className={th}>Annonser</th>
+                <th className={th}>Väntad vinst</th>
+                <th className={th}>Sammanlagt</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-      {f.days.length > 8 && (
-        <div className="px-4 py-2 border-t border-white/5">
-          <button onClick={() => setShowAll(!showAll)} className="text-xs text-cyan-400 hover:underline">
-            {showAll ? "Visa bara den närmaste veckan" : `Visa alla ${nf(f.days.length)} dagar`}
-          </button>
+            </thead>
+            <tbody>
+              {f.days.map((d, i) => (
+                <tr key={d.day} className="border-b border-white/5 hover:bg-white/[0.02]">
+                  <td className={`${td} text-left text-slate-200`}>
+                    {dayLabel(d.day)}
+                    {d.isToday && <span className="ml-2 px-1.5 py-0.5 rounded border border-cyan-500/20 bg-cyan-500/10 text-[10px] text-cyan-400">idag, hela dygnet</span>}
+                  </td>
+                  <td className={`${td} text-slate-400`}>{d.scheduled > 0 ? `${nf(d.scheduled)} st · ${usd(d.scheduledValue)}` : "–"}</td>
+                  <td className={`${td} text-slate-300`}>{nf(d.renewals, 1)} st · {usd(d.renewalRevenue)}</td>
+                  <td className={`${td} text-slate-300`}>{nf(d.newOrders, 1)} st · {usd(d.newRevenue)}</td>
+                  <td className={`${td} text-slate-200`}>{usd(d.revenue)}</td>
+                  <td className={`${td} text-slate-400`}>{usd(-d.cogs)}</td>
+                  <td className={`${td} text-slate-400`}>{usd(-d.fees)}</td>
+                  <td className={`${td} text-slate-400`}>{usd(-d.adSpend)}</td>
+                  <td className={`${td} font-semibold ${profitColor(d.profit)}`}>{plus(d.profit)}</td>
+                  <td className={`${td} ${profitColor(running[i] ?? 0)}`}>{plus(running[i] ?? 0)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
       )}
 
@@ -625,12 +751,13 @@ export default function ProfitPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
-  const [preset, setPreset] = useState<PresetKey>("month");
+  const [period, setPeriod] = useState<Period>("month");
   const [custom, setCustom] = useState<{ from: string; to: string } | null>(null);
   const [basis, setBasis] = useState<Basis>(30);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [showCampaigns, setShowCampaigns] = useState(false);
-  const [oldestFirst, setOldestFirst] = useState(false);
+  const [newestFirst, setNewestFirst] = useState(false);
+  const [showCosts, setShowCosts] = useState(false);
   const autoSynced = useRef(false);
   // The latest request wins: a slow answer for an earlier period must not overwrite a newer one.
   const requestId = useRef(0);
@@ -638,10 +765,10 @@ export default function ProfitPage() {
   const today = data?.report.today ?? null;
   const first = data?.report.quality.firstOrderDay ?? null;
   const range = useMemo(() => {
-    if (preset === "custom" && custom) return custom;
+    if (period === "custom" && custom) return custom;
     if (!today) return null; // first load: the server picks the default (this month so far)
-    return rangeFor(preset, today, first);
-  }, [preset, custom, today, first]);
+    return rangeFor(period, today, first);
+  }, [period, custom, today, first]);
   const rangeKey = range ? `${range.from}_${range.to}` : "default";
 
   const fetchData = useCallback(async (opts: { quiet?: boolean } = {}) => {
@@ -701,20 +828,74 @@ export default function ProfitPage() {
   };
 
   const report = data?.report ?? null;
+  const forecast = data?.forecast ?? null;
   const totals = report?.totals ?? null;
   const d = totals ? derive(totals) : null;
   const elapsedDays = report ? report.days.filter((x) => x.day <= report.today).length : 0;
-  const periodLabel = preset === "custom" && range ? `${dayLabel(range.from)} – ${dayLabel(range.to)}` : PRESETS.find((p) => p.key === preset)?.label.toLowerCase() ?? "perioden";
 
-  const chartData = useMemo(() => {
+  // What is on screen decides the wording, not what was clicked: the two differ while a new period loads.
+  const thisMonth = !!(report && forecast && report.from === forecast.month.start && report.to >= forecast.today);
+  const sameMonth = !!(report && report.from.slice(0, 7) === report.to.slice(0, 7));
+  const wholeMonth = !!(report && sameMonth && report.from.endsWith("-01") && (report.to === monthEndOf(report.from) || report.to === report.today));
+  const periodName = !report ? "perioden" : wholeMonth ? monthName(report.from) : period === "all" ? "hela perioden" : `${dayLabel(report.from)} – ${dayLabel(report.to)}`;
+  const periodLabel = periodName;
+  const phrase = !report ? "i perioden" : thisMonth ? `hittills i ${monthName(report.from)}` : wholeMonth ? `i ${monthName(report.from)}` : period === "all" ? "sedan starten" : "i den valda perioden";
+
+  // The months that have data, newest first; the running month is the default view.
+  const months = useMemo(() => {
+    if (!today) return [];
+    const start = (first ?? today).slice(0, 7);
+    const out: string[] = [];
+    let [y, m] = today.slice(0, 7).split("-").map(Number);
+    for (let i = 0; i < 36; i += 1) {
+      const ym = `${y}-${String(m).padStart(2, "0")}`;
+      out.push(ym);
+      if (ym <= start) break;
+      m -= 1;
+      if (m === 0) { m = 12; y -= 1; }
+    }
+    return out;
+  }, [today, first]);
+
+  // Every day of the view in order: real results up to today, then the expected days to the end of the month.
+  const series = useMemo<SeriesRow[]>(() => {
     if (!report) return [];
-    const asc = [...report.days].filter((x) => x.day <= report.today).sort((a, b) => (a.day < b.day ? -1 : 1));
-    return asc.reduce<{ day: string; profit: number; cumulative: number }[]>((rows, x) => {
-      const prev = rows.length ? rows[rows.length - 1].cumulative : 0;
-      rows.push({ day: x.day, profit: Math.round(x.profit), cumulative: Math.round(prev + x.profit) });
-      return rows;
-    }, []);
-  }, [report]);
+    const rows: SeriesRow[] = [];
+    let cum = 0;
+    for (const x of [...report.days].filter((r) => r.day <= report.today).sort((a, b) => (a.day < b.day ? -1 : 1))) {
+      cum += x.profit;
+      rows.push({ day: x.day, kind: x.partial ? "today" : "actual", bar: x.profit, dayExpected: null, cumActual: cum, cumExpected: null });
+    }
+    if (thisMonth && forecast) {
+      const monthEnd = monthEndOf(forecast.today);
+      // The dashed line leaves from the last finished day, so it meets the solid one.
+      const lastDone = [...rows].reverse().find((r) => r.kind === "actual");
+      if (lastDone) lastDone.cumExpected = lastDone.cumActual;
+      let expected = forecast.month.actual;
+      for (const e of forecast.days) {
+        if (e.day > monthEnd) break;
+        expected += e.profit;
+        const running = rows.find((r) => r.day === e.day);
+        if (running) { running.cumExpected = expected; running.dayExpected = e.profit; }
+        else rows.push({ day: e.day, kind: "expected", bar: e.profit, dayExpected: null, cumActual: null, cumExpected: expected });
+      }
+    }
+    return rows;
+  }, [report, forecast, thisMonth]);
+  const hasExpected = series.some((r) => r.kind === "expected");
+  const dayRows = useMemo(() => new Map((report?.days ?? []).map((x) => [x.day, x] as const)), [report]);
+  const expectedRows = useMemo(() => new Map((forecast?.days ?? []).map((x) => [x.day, x] as const)), [forecast]);
+
+  // Per day: the period (whole days only), the last week, and what is expected ahead.
+  const whyCols = useMemo<WhyCol[]>(() => {
+    if (!report || !data) return [];
+    const whole = report.days.filter((x) => x.day < report.today);
+    return [
+      whyOfRows(sumRows(whole, "period"), whole.length, "period", thisMonth ? `${cap(monthName(report.from))} hittills` : cap(periodName), `${nf(whole.length)} hela dagar`),
+      whyOfRows(data.overview.last7, 7, "last7", "Senaste 7 dagarna", "hela dagar"),
+      forecast ? whyOfForecast(forecast) : null,
+    ].filter((c): c is WhyCol => c !== null);
+  }, [report, data, forecast, thisMonth, periodName]);
 
   const q = report?.quality;
   const beforeFirst = !!(report && first && report.from < first);
@@ -772,164 +953,210 @@ export default function ProfitPage() {
 
       {data && (
         <>
-          <div className="grid gap-3 grid-cols-1 sm:grid-cols-2 xl:grid-cols-4">
-            <WindowTile title="Idag" hint="pågår" row={data.overview.today} />
-            <WindowTile title="Igår" hint={dayLabel(data.overview.yesterday.day)} row={data.overview.yesterday} />
-            <WindowTile title="Senaste 7 dagarna" hint="hela dagar" row={data.overview.last7} />
-            <WindowTile title="Denna månad" hint={`${nf(data.overview.monthDays)} dagar hittills`} row={data.overview.month} />
-          </div>
-
-          <div className="rounded-xl border border-white/5 bg-[#111827] p-3 flex items-center gap-2 flex-wrap">
-            <span className="text-[11px] uppercase tracking-wider text-slate-500 mr-1">Period</span>
-            {PRESETS.map((p) => (
-              <button key={p.key} onClick={() => { setPreset(p.key); setCustom(null); }}
-                className={`px-2.5 py-1 rounded text-xs border transition-all ${preset === p.key
-                  ? "bg-cyan-500/10 text-cyan-400 border-cyan-500/20"
-                  : "text-slate-400 border-white/5 hover:bg-white/[0.03]"}`}>
-                {p.label}
-              </button>
-            ))}
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="text-[11px] uppercase tracking-wider text-slate-500 mr-1">Visa</span>
+            {months.map((ym, i) => {
+              const key = i === 0 ? "month" : ym;
+              const year = ym.slice(0, 4) !== months[0].slice(0, 4) ? ` ${ym.slice(0, 4)}` : "";
+              return (
+                <button key={key} onClick={() => { setPeriod(key); setCustom(null); }}
+                  className={`px-2.5 py-1 rounded text-xs border transition-all ${period === key
+                    ? "bg-cyan-500/10 text-cyan-400 border-cyan-500/20"
+                    : "text-slate-400 border-white/5 hover:bg-white/[0.03]"}`}>
+                  {cap(monthName(`${ym}-01`))}{year}
+                </button>
+              );
+            })}
+            <button onClick={() => { setPeriod("all"); setCustom(null); }}
+              className={`px-2.5 py-1 rounded text-xs border transition-all ${period === "all"
+                ? "bg-cyan-500/10 text-cyan-400 border-cyan-500/20"
+                : "text-slate-400 border-white/5 hover:bg-white/[0.03]"}`}>
+              Allt
+            </button>
             <span className="flex items-center gap-1.5 ml-auto">
               <input type="date" aria-label="Från" value={range?.from ?? report?.from ?? ""} max={today ?? undefined}
-                onChange={(e) => { if (e.target.value) { setCustom({ from: e.target.value, to: (range?.to ?? report?.to ?? e.target.value) < e.target.value ? e.target.value : (range?.to ?? report?.to ?? e.target.value) }); setPreset("custom"); } }}
+                onChange={(e) => { if (e.target.value) { setCustom({ from: e.target.value, to: (range?.to ?? report?.to ?? e.target.value) < e.target.value ? e.target.value : (range?.to ?? report?.to ?? e.target.value) }); setPeriod("custom"); } }}
                 className="px-2 py-1 rounded bg-[#0a0e1a] border border-white/10 text-xs text-white focus:border-cyan-500/40 focus:outline-none" />
               <span className="text-slate-600 text-xs">–</span>
               <input type="date" aria-label="Till" value={range?.to ?? report?.to ?? ""} max={today ?? undefined}
-                onChange={(e) => { if (e.target.value) { setCustom({ from: (range?.from ?? report?.from ?? e.target.value) > e.target.value ? e.target.value : (range?.from ?? report?.from ?? e.target.value), to: e.target.value }); setPreset("custom"); } }}
+                onChange={(e) => { if (e.target.value) { setCustom({ from: (range?.from ?? report?.from ?? e.target.value) > e.target.value ? e.target.value : (range?.from ?? report?.from ?? e.target.value), to: e.target.value }); setPeriod("custom"); } }}
                 className="px-2 py-1 rounded bg-[#0a0e1a] border border-white/10 text-xs text-white focus:border-cyan-500/40 focus:outline-none" />
             </span>
-            <span className="basis-full text-[11px] text-slate-600">
-              7, 14 och 30 dagar räknar hela dagar till och med igår.
-              {beforeFirst && first ? ` Ordrar finns från ${dayLabel(first)}; dagarna före visar bara annonskostnad.` : ""}
-            </span>
+            {beforeFirst && first && (
+              <span className="basis-full text-[11px] text-slate-600">Ordrar finns från {dayLabel(first)}; dagarna före visar bara annonskostnad.</span>
+            )}
           </div>
 
-          {totals && d && (
-            <div className={`grid gap-3 grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 ${loading ? "opacity-60" : ""}`}>
-              <Kpi label="Vinst" value={usd(totals.profit)} tone={profitColor(totals.profit)}
-                sub={`marginal ${pct(d.margin)}${elapsedDays > 1 ? ` · ${usd(totals.profit / elapsedDays)} per dag` : ""}`} />
-              <Kpi label="Intäkt" value={usd(totals.revenue)}
-                sub={`${nf(totals.orders)} ordrar · ${nf(totals.units)} st`} />
-              <Kpi label="Annonser" value={usd(totals.adSpend)}
-                sub={d.cpa !== null ? `${usd(d.cpa, 2)} per ny order` : "ingen annonskostnad"} />
-              <Kpi label="ROAS, nya ordrar" value={ratio(d.roasNew)} tone={roasColor(d.roasNew, d.beRoas)}
-                sub={`break-even ${ratio(d.beRoas)} · all intäkt ${ratio(d.mer)}`} />
-              <Kpi label="Nya ordrar" value={nf(totals.newOrders)}
-                sub={`${usd(totals.newRevenue)}${d.aovNew !== null ? ` · snitt ${usd(d.aovNew, 2)}` : ""}`} />
-              <Kpi label="Förnyelser" value={nf(totals.renewals)}
-                sub={`${usd(totals.renewalRevenue)} · ger ${usd(d.renewalContribution)} efter kostnader`} />
+          {report && totals && d && (
+            <div className={`grid gap-3 grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 ${loading ? "opacity-60" : ""}`}>
+              <Tile label="Igår" hint={dayLabel(data.overview.yesterday.day)} value={data.overview.yesterday.profit}
+                sub={`ROAS ${ratio(derive(data.overview.yesterday).roasNew)} · ${nf(data.overview.yesterday.newOrders)} nya ordrar · ${nf(data.overview.yesterday.renewals)} förnyelser`} />
+              <Tile label="Idag hittills" hint={`${dayLabel(report.today)} · pågår`} value={data.overview.today.profit}
+                sub={forecast?.days[0]?.isToday
+                  ? <>Väntas sluta på <span className="text-slate-200">{plus(forecast.days[0].profit)}</span> · ROAS {ratio(derive(data.overview.today).roasNew)} hittills</>
+                  : `ROAS ${ratio(derive(data.overview.today).roasNew)} · ${nf(data.overview.today.newOrders)} nya ordrar · ${nf(data.overview.today.renewals)} förnyelser`} />
+              <Tile label={thisMonth ? `${cap(periodName)} hittills` : cap(periodName)} hint={`${nf(elapsedDays)} dagar`} value={totals.profit}
+                sub={`Snitt ${plus(totals.profit / Math.max(1, elapsedDays))} per dag · ROAS ${ratio(d.roasNew)}`} />
+              {thisMonth && forecast ? (
+                <Tile label={`${cap(periodName)} väntas sluta på`} hint={`${nf(forecast.month.daysLeft)} dagar kvar`} value={forecast.month.expected}
+                  sub={<><span className="text-slate-200">{plus(forecast.month.expected - totals.profit)}</span> väntas under resten av månaden</>} />
+              ) : forecast ? (
+                <Tile label="Kommande 28 dagar väntas ge" hint="från imorgon" value={forecast.next28.profit}
+                  sub={`Snitt ${plus(forecast.next28.profit / Math.max(1, forecast.next28.days))} per dag`} />
+              ) : null}
             </div>
           )}
 
+          {series.length > 1 && (
+            <div className={`rounded-xl border border-white/5 bg-[#111827] p-4 ${loading ? "opacity-60" : ""}`}>
+              <h3 className="text-sm font-semibold text-white mb-3">
+                {hasExpected ? `${cap(periodName)} i en bild: så har det gått, och dit är det på väg` : `${cap(periodName)} i en bild`}
+              </h3>
+              <PeriodChart series={series} sameMonth={sameMonth} />
+            </div>
+          )}
+
+          {whyCols.length > 0 && <WhyCard cols={whyCols} phrase={phrase} beRoas={d?.beRoas ?? null} basis={basis} onBasis={setBasis} dimmed={loading} />}
+
           {report && totals && d && (
             <div className={`rounded-xl border border-white/5 bg-[#111827] overflow-hidden ${loading ? "opacity-60" : ""}`}>
-              <div className="p-4 border-b border-white/5 flex items-center justify-between">
-                <h3 className="text-sm font-semibold text-white">Dag för dag</h3>
-                <span className="text-[11px] text-slate-500">{dayLabel(report.from)} – {dayLabel(report.to)}</span>
+              <div className="p-4 border-b border-white/5 flex items-center justify-between gap-3 flex-wrap">
+                <div>
+                  <h3 className="text-sm font-semibold text-white">Dag för dag</h3>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    {series.length > 0 ? `${dayLabel(series[0].day)} – ${dayLabel(series[series.length - 1].day)}` : ""}
+                    {hasExpected ? ". Dagarna efter idag är väntade, inte verkliga." : ""}
+                  </p>
+                </div>
+                <button onClick={() => setShowCosts(!showCosts)} className="text-xs text-cyan-400 hover:underline">
+                  {showCosts ? "Dölj kostnaderna" : "Visa alla kostnader"}
+                </button>
               </div>
               <div className="overflow-x-auto">
                 <table className="w-full">
                   <thead>
                     <tr className="border-b border-white/5">
                       <th className={`${th} text-left`}>
-                        <button onClick={() => setOldestFirst((v) => !v)} title={oldestFirst ? "Äldst först – klicka för nyast först" : "Nyast först – klicka för äldst först"}
+                        <button onClick={() => setNewestFirst((v) => !v)} title={newestFirst ? "Nyast först – klicka för äldst först" : "Äldst först – klicka för nyast först"}
                           className="inline-flex items-center gap-1 uppercase tracking-wider hover:text-slate-300">
-                          Dag {oldestFirst ? <ArrowUp className="h-3 w-3" /> : <ArrowDown className="h-3 w-3" />}
+                          Dag {newestFirst ? <ArrowDown className="h-3 w-3" /> : <ArrowUp className="h-3 w-3" />}
                         </button>
                       </th>
-                      <th className={th}>Nya</th>
+                      <th className={th}>Nya ordrar</th>
                       <th className={th}>Förnyelser</th>
                       <th className={th}>Intäkt</th>
-                      <th className={th}>Återbetalt</th>
-                      <th className={th}>Vara + frakt</th>
-                      <th className={th}>Avgifter</th>
+                      {showCosts && <><th className={th}>Återbetalt</th><th className={th}>Vara + frakt</th><th className={th}>Avgifter</th></>}
                       <th className={th}>Annonser</th>
-                      <th className={th}>Fasta</th>
-                      <th className={th}>Vinst</th>
-                      <th className={th}>Marginal</th>
+                      {showCosts && <th className={th}>Fasta</th>}
                       <th className={th}>ROAS</th>
+                      <th className={th}>Vinst</th>
+                      {showCosts && <th className={th}>Marginal</th>}
+                      <th className={th}>Sammanlagt</th>
                     </tr>
                   </thead>
                   <tbody>
                     <tr className="border-b border-white/10 bg-white/[0.02] font-semibold">
-                      <td className={`${td} text-left text-white`}>Summa</td>
+                      <td className={`${td} text-left text-white`}>Summa hittills</td>
                       <td className={`${td} text-slate-200`}>{nf(totals.newOrders)}</td>
                       <td className={`${td} text-slate-200`}>{nf(totals.renewals)}</td>
                       <td className={`${td} text-white`}>{usd(totals.revenue)}</td>
-                      <td className={`${td} text-slate-300`}>{totals.refunds + totals.chargebacks > 0 ? usd(-(totals.refunds + totals.chargebacks)) : "–"}</td>
-                      <td className={`${td} text-slate-300`}>{usd(-totals.cogs)}</td>
-                      <td className={`${td} text-slate-300`}>{usd(-(totals.fees + totals.subscriptionFee))}</td>
+                      {showCosts && (
+                        <>
+                          <td className={`${td} text-slate-300`}>{totals.refunds + totals.chargebacks > 0 ? usd(-(totals.refunds + totals.chargebacks)) : "–"}</td>
+                          <td className={`${td} text-slate-300`}>{usd(-totals.cogs)}</td>
+                          <td className={`${td} text-slate-300`}>{usd(-(totals.fees + totals.subscriptionFee))}</td>
+                        </>
+                      )}
                       <td className={`${td} text-slate-300`}>{usd(-totals.adSpend)}</td>
-                      <td className={`${td} text-slate-300`}>{totals.fixed > 0 ? usd(-totals.fixed) : "–"}</td>
-                      <td className={`${td} ${profitColor(totals.profit)}`}>{usd(totals.profit)}</td>
-                      <td className={`${td} ${profitColor(totals.profit)}`}>{pct(d.margin)}</td>
-                      <td className={`${td} ${roasColor(d.roasNew, d.beRoas)}`}>{ratio(d.roasNew)}</td>
+                      {showCosts && <td className={`${td} text-slate-300`}>{totals.fixed > 0 ? usd(-totals.fixed) : "–"}</td>}
+                      <td className={`${td} text-slate-200`}>{ratio(d.roasNew)}</td>
+                      <td className={`${td} ${profitColor(totals.profit)}`}>{plus(totals.profit)}</td>
+                      {showCosts && <td className={`${td} ${profitColor(totals.profit)}`}>{pct(d.margin)}</td>}
+                      <td className={`${td} ${profitColor(totals.profit)}`}>{plus(totals.profit)}</td>
                     </tr>
-                    {(oldestFirst ? [...report.days].reverse() : report.days).filter((x) => x.day <= report.today).map((x) => {
+                    {(newestFirst ? [...series].reverse() : series).map((r, i, list) => {
+                      const prev = list[i - 1];
+                      const divider = prev && (prev.kind === "expected") !== (r.kind === "expected") ? (
+                        <tr className="border-b border-white/5 bg-white/[0.02]">
+                          <td colSpan={showCosts ? 13 : 8} className="px-3 py-1.5 text-left text-[10px] uppercase tracking-wider text-slate-500">
+                            {r.kind === "expected" ? "Väntat resten av månaden – inte verkliga siffror" : "Verkliga dagar"}
+                          </td>
+                        </tr>
+                      ) : null;
+                      if (r.kind === "expected") {
+                        const e = expectedRows.get(r.day);
+                        if (!e) return null;
+                        const dim = `${td} text-slate-500`;
+                        return (
+                          <Fragment key={r.day}>
+                            {divider}
+                            <tr className="border-b border-white/5">
+                              <td className={`${td} text-left text-slate-500`}>
+                                {dayLabel(e.day)}
+                                <span className="ml-2 px-1.5 py-0.5 rounded border border-white/10 text-[10px] text-slate-500">väntat</span>
+                              </td>
+                              <td className={dim}>{nf(e.newOrders, 1)}</td>
+                              <td className={dim}>{nf(e.renewals, 1)}</td>
+                              <td className={dim}>{usd(e.revenue)}</td>
+                              {showCosts && (
+                                <>
+                                  <td className={dim}>{e.refunds > 0.5 ? usd(-e.refunds) : "–"}</td>
+                                  <td className={dim}>{usd(-e.cogs)}</td>
+                                  <td className={dim}>{usd(-e.fees)}</td>
+                                </>
+                              )}
+                              <td className={dim}>{usd(-e.adSpend)}</td>
+                              {showCosts && <td className={dim}>{e.fixed > 0 ? usd(-e.fixed, 2) : "–"}</td>}
+                              <td className={dim}>{ratio(e.adSpend > 0 ? e.newRevenue / e.adSpend : null)}</td>
+                              <td className={`${td} opacity-70 ${profitColor(e.profit)}`}>{plus(e.profit)}</td>
+                              {showCosts && <td className={dim}>{pct(e.revenue > 0 ? e.profit / e.revenue : null)}</td>}
+                              <td className={`${td} opacity-70 ${profitColor(r.cumExpected ?? 0)}`}>{r.cumExpected === null ? "–" : plus(r.cumExpected)}</td>
+                            </tr>
+                          </Fragment>
+                        );
+                      }
+                      const x = dayRows.get(r.day);
+                      if (!x) return null;
                       const dx = derive(x);
                       return (
-                        <tr key={x.day} className="border-b border-white/5 hover:bg-white/[0.02]">
-                          <td className={`${td} text-left text-slate-200`}>
-                            {dayLabel(x.day)}
-                            {x.partial && <span className="ml-2 px-1.5 py-0.5 rounded border border-cyan-500/20 bg-cyan-500/10 text-[10px] text-cyan-400">pågår</span>}
-                          </td>
-                          <td className={`${td} text-slate-300`}>{nf(x.newOrders)}</td>
-                          <td className={`${td} text-slate-400`}>{nf(x.renewals)}</td>
-                          <td className={`${td} text-slate-200`}>{usd(x.revenue)}</td>
-                          <td className={`${td} text-slate-400`}>{x.refunds + x.chargebacks > 0 ? usd(-(x.refunds + x.chargebacks)) : "–"}</td>
-                          <td className={`${td} text-slate-400`}>{usd(-x.cogs)}</td>
-                          <td className={`${td} text-slate-400`}>{usd(-(x.fees + x.subscriptionFee))}</td>
-                          <td className={`${td} text-slate-400`}>{usd(-x.adSpend)}</td>
-                          <td className={`${td} text-slate-500`}>{x.fixed > 0 ? usd(-x.fixed, 2) : "–"}</td>
-                          <td className={`${td} font-semibold ${profitColor(x.profit)}`}>{usd(x.profit)}</td>
-                          <td className={`${td} ${profitColor(x.profit)}`}>{pct(dx.margin)}</td>
-                          <td className={`${td} ${roasColor(dx.roasNew, d.beRoas)}`}>{ratio(dx.roasNew)}</td>
-                        </tr>
+                        <Fragment key={r.day}>
+                          {divider}
+                          <tr className={`border-b border-white/5 hover:bg-white/[0.02] ${x.partial ? "bg-cyan-500/[0.04]" : ""}`}>
+                            <td className={`${td} text-left text-slate-200`}>
+                              {dayLabel(x.day)}
+                              {x.partial && <span className="ml-2 px-1.5 py-0.5 rounded border border-cyan-500/20 bg-cyan-500/10 text-[10px] text-cyan-400">idag, pågår</span>}
+                            </td>
+                            <td className={`${td} text-slate-300`}>{nf(x.newOrders)}</td>
+                            <td className={`${td} text-slate-300`}>{nf(x.renewals)}</td>
+                            <td className={`${td} text-slate-200`}>{usd(x.revenue)}</td>
+                            {showCosts && (
+                              <>
+                                <td className={`${td} text-slate-400`}>{x.refunds + x.chargebacks > 0 ? usd(-(x.refunds + x.chargebacks)) : "–"}</td>
+                                <td className={`${td} text-slate-400`}>{usd(-x.cogs)}</td>
+                                <td className={`${td} text-slate-400`}>{usd(-(x.fees + x.subscriptionFee))}</td>
+                              </>
+                            )}
+                            <td className={`${td} text-slate-400`}>{usd(-x.adSpend)}</td>
+                            {showCosts && <td className={`${td} text-slate-500`}>{x.fixed > 0 ? usd(-x.fixed, 2) : "–"}</td>}
+                            <td className={`${td} text-slate-300`}>{ratio(dx.roasNew)}</td>
+                            <td className={`${td} font-semibold ${profitColor(x.profit)}`}>{plus(x.profit)}</td>
+                            {showCosts && <td className={`${td} ${profitColor(x.profit)}`}>{pct(dx.margin)}</td>}
+                            <td className={`${td} ${profitColor(r.cumActual ?? 0)}`}>{r.cumActual === null ? "–" : plus(r.cumActual)}</td>
+                          </tr>
+                        </Fragment>
                       );
                     })}
                   </tbody>
                 </table>
               </div>
               <div className="p-3 border-t border-white/5 text-[11px] text-slate-600">
-                Intäkt är exklusive moms. Avgifter är Shopifys faktiska betalavgift per order plus prenumerationsappens andel. ROAS är nya ordrars intäkt delat med annonskostnaden; färgen jämför mot periodens break-even ({ratio(d.beRoas)}).
+                Intäkt är exklusive moms. ROAS är nya ordrars intäkt delat med annonskostnaden. Sammanlagt räknar från periodens första dag.
+                {showCosts ? " Avgifter är Shopifys faktiska betalavgift per order plus prenumerationsappens andel." : ""}
               </div>
             </div>
           )}
 
-          {chartData.length > 1 && (
-            <div className="rounded-xl border border-white/5 bg-[#111827] p-4">
-              <div className="flex items-center justify-between mb-2">
-                <h3 className="text-sm font-semibold text-white">Vinst per dag</h3>
-                <span className="text-[11px] text-slate-500 flex items-center gap-3">
-                  <span className="flex items-center gap-1.5"><span className="inline-block h-2 w-2 rounded-sm" style={{ background: PLUS }} /> plus</span>
-                  <span className="flex items-center gap-1.5"><span className="inline-block h-2 w-2 rounded-sm" style={{ background: MINUS }} /> minus</span>
-                  <span className="flex items-center gap-1.5"><span className="inline-block h-0.5 w-4" style={{ background: TOTAL }} /> sammanlagt</span>
-                </span>
-              </div>
-              <ResponsiveContainer width="100%" height={240}>
-                <ComposedChart data={chartData} margin={{ top: 5, right: 0, left: 0, bottom: 0 }}>
-                  <CartesianGrid strokeDasharray="3 3" stroke={INK.grid} vertical={false} />
-                  <XAxis dataKey="day" tick={{ fill: INK.muted, fontSize: 10 }} tickFormatter={(v) => `${Number(String(v).slice(8))}/${Number(String(v).slice(5, 7))}`} minTickGap={16} />
-                  <YAxis yAxisId="day" tick={{ fill: INK.muted, fontSize: 10 }} tickFormatter={(v) => usd(Number(v))} width={56} />
-                  <YAxis yAxisId="sum" orientation="right" tick={{ fill: INK.muted, fontSize: 10 }} tickFormatter={(v) => usd(Number(v))} width={60} />
-                  <Tooltip
-                    contentStyle={{ background: "#0f1629", border: "1px solid rgba(255,255,255,0.1)", borderRadius: 12, fontSize: 12 }}
-                    labelStyle={{ color: "#e2e8f0" }}
-                    labelFormatter={(v) => dayLabel(String(v))}
-                    formatter={(value, name) => [usd(Number(value)), name === "profit" ? "Vinst" : "Sammanlagt"]}
-                    cursor={{ fill: "rgba(255,255,255,0.03)" }}
-                  />
-                  <ReferenceLine yAxisId="day" y={0} stroke={INK.axis} />
-                  <Bar yAxisId="day" dataKey="profit" radius={[3, 3, 0, 0]} maxBarSize={26}>
-                    {chartData.map((x) => <Cell key={x.day} fill={x.profit >= 0 ? PLUS : MINUS} />)}
-                  </Bar>
-                  <Line yAxisId="sum" type="monotone" dataKey="cumulative" stroke={TOTAL} strokeWidth={2} dot={false} />
-                </ComposedChart>
-              </ResponsiveContainer>
-            </div>
-          )}
-
-          {data.forecast && <ForecastSection forecast={data.forecast} basis={basis} onBasis={setBasis} dimmed={loading} />}
+          {forecast && <ForecastDetails forecast={forecast} dimmed={loading} />}
 
           {/* key: a new period refills the calculator unless the fields were edited — remount resets nothing the user typed within a period */}
           {totals && <ProfitCalculator key={rangeKey} totals={totals} days={elapsedDays} periodLabel={periodLabel} />}
