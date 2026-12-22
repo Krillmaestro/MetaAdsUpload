@@ -1039,7 +1039,7 @@ export default function ProfitPage() {
                   <h3 className="text-sm font-semibold text-white">Dag för dag</h3>
                   <p className="text-[11px] text-slate-500 mt-0.5">
                     {series.length > 0 ? `${dayLabel(series[0].day)} – ${dayLabel(series[series.length - 1].day)}` : ""}
-                    {hasExpected ? ". Dagarna efter idag är väntade, inte verkliga." : ""}
+                    {hasExpected ? " · dagarna efter idag är väntade, inte verkliga" : ""}
                   </p>
                 </div>
                 <button onClick={() => setShowCosts(!showCosts)} className="text-xs text-cyan-400 hover:underline">
